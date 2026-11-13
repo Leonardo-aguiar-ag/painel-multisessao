@@ -1,0 +1,89 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+function subscribe(channel, callback) {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('panelApi', {
+  status: () => ipcRenderer.invoke('app:status'),
+  preferences: {
+    load: () => ipcRenderer.invoke('app:preferences:load'),
+    update: (patch) => ipcRenderer.invoke('app:preferences:update', patch)
+  },
+  memory: () => ipcRenderer.invoke('app:memory'),
+  media: { systemStatus: () => ipcRenderer.invoke('media:system-status') },
+  accounts: {
+    list: () => ipcRenderer.invoke('accounts:list'),
+    reorder: (orderedIds) => ipcRenderer.invoke('accounts:reorder', orderedIds),
+    restoreSaved: () => ipcRenderer.invoke('accounts:restore-saved'),
+    statuses: () => ipcRenderer.invoke('accounts:statuses'),
+    metrics: () => ipcRenderer.invoke('accounts:metrics'),
+    recover: (id) => ipcRenderer.invoke('accounts:recover', id),
+    unread: () => ipcRenderer.invoke('accounts:unread'),
+    add: (label) => ipcRenderer.invoke('accounts:add', label),
+    markConnected: (id, connected) => ipcRenderer.invoke('accounts:mark-connected', id, connected),
+    updateMediaSettings: (id, settings) => ipcRenderer.invoke('accounts:update-media-settings', id, settings),
+    open: (id) => ipcRenderer.invoke('accounts:open', id),
+    openPhone: (id, phone) => ipcRenderer.invoke('accounts:open-phone', id, phone),
+    suspend: (id) => ipcRenderer.invoke('accounts:suspend', id),
+    hideAll: () => ipcRenderer.invoke('accounts:hide-all'),
+    remove: (id) => ipcRenderer.invoke('accounts:remove', id)
+  },
+  layout: {
+    setMode: (mode) => ipcRenderer.invoke('layout:set-mode', mode),
+    setLayout: (layout) => ipcRenderer.invoke('layout:set-layout', layout),
+    save: () => ipcRenderer.invoke('layout:save'),
+    setChrome: (layout) => ipcRenderer.invoke('layout:set-chrome', layout),
+    setVisible: (ids) => ipcRenderer.invoke('layout:set-visible', ids),
+    setZoom: (accountId, value) => ipcRenderer.invoke('layout:set-zoom', accountId, value)
+  },
+  extensions: {
+    install: (accountId) => ipcRenderer.invoke('extensions:install', accountId),
+    discover: (accountId) => ipcRenderer.invoke('extensions:discover', accountId),
+    importDiscovered: (accountId, token) => ipcRenderer.invoke('extensions:import-discovered', accountId, token),
+    openPopup: (accountId, extensionId) => ipcRenderer.invoke('extensions:open-popup', accountId, extensionId),
+    closePopup: (accountId) => ipcRenderer.invoke('extensions:close-popup', accountId),
+    closeActivePopup: () => ipcRenderer.invoke('extensions:close-active-popup'),
+    remove: (accountId, extensionId) => ipcRenderer.invoke('extensions:remove', accountId, extensionId)
+  },
+  clipboard: { writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text) },
+  vault: {
+    load: () => ipcRenderer.invoke('vault:load'),
+    save: (value) => ipcRenderer.invoke('vault:save', value)
+  },
+  backup: {
+    export: (value, passphrase) => ipcRenderer.invoke('backup:export', value, passphrase),
+    restore: (passphrase) => ipcRenderer.invoke('backup:restore', passphrase)
+  },
+  lock: { status: () => ipcRenderer.invoke('lock:status'), configure: (password) => ipcRenderer.invoke('lock:configure', password), verify: (password) => ipcRenderer.invoke('lock:verify', password) },
+  reminders: { notify: (id) => ipcRenderer.invoke('reminders:notify', id), show: () => ipcRenderer.invoke('reminders:show') },
+  google: { status: () => ipcRenderer.invoke('google:status'), configure: (id, secret) => ipcRenderer.invoke('google:configure', id, secret), connect: () => ipcRenderer.invoke('google:connect'), calendars: () => ipcRenderer.invoke('google:calendars'), selectCalendar: (id, name) => ipcRenderer.invoke('google:select-calendar', id, name), disconnect: () => ipcRenderer.invoke('google:disconnect'), sync: (item, kind, operation) => ipcRenderer.invoke('google:sync', item, kind, operation), flush: () => ipcRenderer.invoke('google:flush'), pull: () => ipcRenderer.invoke('google:pull') },
+  tools: {
+    lookupCep: (cep) => ipcRenderer.invoke('tools:lookup-cep', cep),
+    openOfficialSite: (siteId) => ipcRenderer.invoke('tools:open-official-site', siteId),
+    openUrl: (url) => ipcRenderer.invoke('tools:open-url', url),
+    dial: (phone) => ipcRenderer.invoke('tools:dial', phone),
+    openText: () => ipcRenderer.invoke('tools:open-text'),
+    saveText: (title, content) => ipcRenderer.invoke('tools:save-text', title, content)
+  },
+  updates: {
+    check: () => ipcRenderer.invoke('updates:check'),
+    download: () => ipcRenderer.invoke('updates:download'),
+    install: () => ipcRenderer.invoke('updates:install')
+  },
+  onSessionStatus: (callback) => subscribe('session-status', callback),
+  onSessionMetrics: (callback) => subscribe('session-metrics', callback),
+  onSessionAlertOpen: (callback) => subscribe('session-alert-open', callback),
+  onExtensionLoadError: (callback) => subscribe('extension-load-error', callback),
+  onSessionError: (callback) => subscribe('wa-session-error', callback),
+  onUnreadCount: (callback) => subscribe('unread-count', callback),
+  onUnreadOpen: (callback) => subscribe('unread-open', callback),
+  onWhatsAppNotification: (callback) => subscribe('whatsapp-notification', callback),
+  onReminderOpen: (callback) => subscribe('reminder-open', callback),
+  onReminderCommand: (callback) => subscribe('reminder-command', callback),
+  onUpdateEvent: (callback) => subscribe('updates:event', callback),
+  onMemoryGuard: (callback) => subscribe('memory-guard', callback),
+  onSystemTheme: (callback) => subscribe('system-theme', callback)
+});

@@ -1,0 +1,121 @@
+(() => {
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+  const uid = () => crypto.randomUUID();
+  let appState = null;
+  let agenda = [];
+  let notifications = [];
+  let diagnostics = [];
+  let agendaView = 'list';
+  let agendaCalendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1, 12);
+  let agendaSelectedDate = window.taskViews.dateKey(new Date());
+  let agendaFilters = { status: 'all', period: 'all', sort: 'due', search: '' };
+  const shortcutDefaults = { openAgenda:'Ctrl+Alt+A', openNotifications:'Ctrl+Alt+N', openDiagnostics:'Ctrl+Alt+D', openShortcuts:'Ctrl+Alt+K', newTask:'Ctrl+Alt+T', toggleFocus:'Ctrl+Shift+F', undo:'Ctrl+Z' };
+  let shortcuts = { ...shortcutDefaults };
+
+  function toast(message, type='') { const region=$('#toast-region'); if(!region)return; const n=document.createElement('div'); n.className=`toast ${type}`; n.textContent=message; region.append(n); setTimeout(()=>n.remove(),4700); }
+  function when(v){ try{return new Intl.DateTimeFormat('pt-BR',{dateStyle:'short',timeStyle:'short'}).format(new Date(v));}catch{return '—';} }
+  function openDialog(markup){ $('#dialog-content').innerHTML=markup; $('#dialog').showModal(); }
+  function closeDialog(){ if($('#dialog').open)$('#dialog').close(); $('#dialog-content').replaceChildren(); }
+  function accountName(id){ return appState?.accounts?.find(a=>a.id===id)?.label || 'Sem perfil'; }
+  function leadName(id){ return (window.salesTools?.getLeads?.()||[]).find(l=>l.id===id)?.name || 'Sem lead'; }
+  function saveLocalShortcuts(){ try{localStorage.setItem('panel-shortcuts',JSON.stringify(shortcuts));}catch{} }
+  function loadLocalShortcuts(){ try{const v=JSON.parse(localStorage.getItem('panel-shortcuts')||'{}'); if(v&&typeof v==='object') shortcuts={...shortcutDefaults,...v};}catch{} }
+  async function persist(){ if(appState){appState.agenda=agenda;appState.notifications=notifications;appState.diagnostics=diagnostics;}  if(!appState?.vaultCanWrite){toast('O cofre local está bloqueado; não gravei essa alteração.','error');return false;} const r=await window.panelApi.vault.save({agenda,notifications,diagnostics}); if(!r?.ok){toast('Não foi possível salvar no cofre cifrado.','error');return false;} return true; }
+  function normalizeTask(t){ return {id:String(t?.id||uid()).slice(0,80),title:String(t?.title||'').trim().slice(0,120),description:String(t?.description||'').slice(0,500),type:String(t?.type||'follow-up').slice(0,40),at:String(t?.at||new Date().toISOString()).slice(0,40),leadId:String(t?.leadId||'').slice(0,80),accountId:String(t?.accountId||'').slice(0,80),priority:['baixa','normal','alta','urgente'].includes(t?.priority)?t.priority:'normal',status:['pending','completed','cancelled'].includes(t?.status)?t.status:'pending',createdAt:String(t?.createdAt||new Date().toISOString()).slice(0,40),completedAt:t?.completedAt?String(t.completedAt).slice(0,40):null}; }
+  function taskStatus(t){ if(t.status==='completed')return ['connected','Concluído']; if(t.status==='cancelled')return ['error','Cancelado']; return Date.parse(t.at)<=Date.now()?['open','Atrasado']:['idle','Pendente']; }
+  function agendaStatus(t){
+    if(t.status==='completed') return ['connected','Concluído','completed'];
+    if(t.status==='cancelled') return ['error','Cancelado','cancelled'];
+    if(Date.parse(t.at)<=Date.now()) return ['open','Atrasado','overdue'];
+    return ['idle','Pendente','pending'];
+  }
+  function agendaStats(){
+    const active=agenda.filter(t=>t.status==='pending');
+    const today=window.taskViews.dateKey(new Date());
+    return {pending:active.length,today:active.filter(t=>window.taskViews.dateKey(t.at)===today).length,overdue:active.filter(t=>Date.parse(t.at)<=Date.now()).length,completed:agenda.filter(t=>t.status==='completed').length};
+  }
+  function agendaFiltered(){
+    const now=new Date(),today=window.taskViews.dateKey(now),query=agendaFilters.search.trim().toLocaleLowerCase('pt-BR');
+    let result=agenda.filter(t=>{
+      const status=agendaStatus(t)[2],date=window.taskViews.dateKey(t.at),at=Date.parse(t.at);
+      if(agendaFilters.status==='pending'&&!['pending','overdue'].includes(status))return false;
+      if(agendaFilters.status==='today'&&(date!==today||status==='completed'||status==='cancelled'))return false;
+      if(agendaFilters.status==='overdue'&&status!=='overdue')return false;
+      if(agendaFilters.status==='completed'&&status!=='completed')return false;
+      if(agendaFilters.status==='cancelled'&&status!=='cancelled')return false;
+      if(agendaFilters.period==='day'&&date!==today)return false;
+      if(agendaFilters.period==='week'&&(at<Date.now()-86400000||at>Date.now()+7*86400000))return false;
+      if(agendaFilters.period==='month'&&(new Date(t.at).getMonth()!==now.getMonth()||new Date(t.at).getFullYear()!==now.getFullYear()))return false;
+      if(query&&!`${t.title} ${t.description} ${t.type} ${t.priority} ${leadName(t.leadId)} ${accountName(t.accountId)}`.toLocaleLowerCase('pt-BR').includes(query))return false;
+      return true;
+    });
+    const rank={urgente:0,alta:1,normal:2,baixa:3};
+    result.sort((a,b)=>agendaFilters.sort==='newest'?Date.parse(b.createdAt)-Date.parse(a.createdAt):agendaFilters.sort==='priority'?(rank[a.priority]??2)-(rank[b.priority]??2)||Date.parse(a.at)-Date.parse(b.at):Date.parse(a.at)-Date.parse(b.at));
+    return result;
+  }
+  function agendaRow(t){
+    const [key,label,state]=agendaStatus(t);
+    return `<article class="agenda-row card"><div class="agenda-date"><strong>${esc(new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'short'}).format(new Date(t.at)))}</strong><small>${esc(new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'}).format(new Date(t.at)))}</small></div><div class="agenda-copy"><strong>${esc(t.title)}</strong><small>${esc(t.type)} · ${esc(t.priority)}${t.leadId?` · ${esc(leadName(t.leadId))}`:''}${t.accountId?` · ${esc(accountName(t.accountId))}`:''}</small>${t.description?`<p>${esc(t.description)}</p>`:''}</div><span class="status ${key}">${label}</span><div class="toolbar">${t.status==='pending'?`<button class="btn btn-small" data-action="prod-complete-task" data-id="${esc(t.id)}">Concluir</button>`:''}<button class="btn btn-small" data-action="prod-edit-task" data-id="${esc(t.id)}">Editar</button><button class="btn btn-small" data-action="manual-google-calendar" data-kind="agenda" data-id="${esc(t.id)}">Adicionar ao Google Agenda</button><button class="btn btn-danger btn-small" data-action="prod-delete-task" data-id="${esc(t.id)}">Remover</button></div></article>`;
+  }
+  function agendaTypeLabel(value){return ({'follow-up':'Follow-up','ligacao':'Ligação','retorno':'Retorno','cotacao':'Cotação','proposta':'Proposta','documentacao':'Documentação','tarefa':'Tarefa'})[value]||value||'Outros';}
+  function renderAgenda(){
+    const tabs=window.taskViews.renderTabs('prod-agenda-view',agendaView);
+    const stats=window.taskViews.renderStats(agendaStats());
+    const filters=window.taskViews.renderFilters('agenda',agendaFilters,{statusOptions:[['all','Todos'],['pending','Pendentes'],['today','Para hoje'],['overdue','Atrasados'],['completed','Concluídos'],['cancelled','Cancelados']],period:[['all','Qualquer período'],['day','Hoje'],['week','Próximos 7 dias'],['month','Este mês']]});
+    const headingMarkup=heading('CRM E ACOMPANHAMENTO','Agenda comercial','Follow-ups, ligações e pendências vinculados aos leads e aos perfis WhatsApp.', '<button class="btn btn-small" data-action="open-reminders">Lembretes</button><button class="btn btn-primary" data-action="prod-add-task">＋ Novo compromisso</button>');
+    if(agendaView==='dashboard')return `${headingMarkup}${tabs}${window.taskViews.renderDashboard(agenda,{statusOf:t=>agendaStatus(t)[2],atOf:t=>t.at,typeOf:t=>t.type,priorityOf:t=>t.priority,completedAtOf:t=>t.completedAt||t.at,typeLabel:agendaTypeLabel})}`;
+    if(agendaView==='calendar'){
+      const calendar=window.taskViews.renderCalendar({actionPrefix:'prod',items:agenda,month:agendaCalendarMonth,selectedDate:agendaSelectedDate,atOf:t=>t.at,statusOf:t=>agendaStatus(t)[2]});
+      const selected=agenda.filter(t=>window.taskViews.dateKey(t.at)===agendaSelectedDate).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+      return `${headingMarkup}${tabs}<div class="task-calendar-layout">${calendar}<section class="task-calendar-selected"><div class="section-title"><div><h2>${esc(window.taskViews.formatDate(window.taskViews.atNoon(agendaSelectedDate)))}</h2><p>${selected.length} compromisso(s) nesta data.</p></div><button class="btn btn-small btn-primary" data-action="prod-add-task">＋ Novo</button></div><div class="agenda-list">${selected.map(agendaRow).join('')||'<div class="empty-inline">Nenhum compromisso nesta data.</div>'}</div></section></div>`;
+    }
+    const rows=agendaFiltered();
+    return `${headingMarkup}${tabs}${filters}${stats}<div class="agenda-toolbar"><span class="muted">${rows.length} compromisso(s) · ${agenda.filter(t=>t.status==='pending').length} pendente(s) no total</span></div><div class="agenda-list">${rows.map(agendaRow).join('')||'<div class="empty-inline">Nenhum compromisso corresponde aos filtros.</div>'}</div>`;
+  }
+  function taskDialog(task=null){ const leads=window.salesTools?.getLeads?.()||[]; const leadOptions='<option value="">Sem lead relacionado</option>'+leads.map(l=>`<option value="${esc(l.id)}" ${l.id===task?.leadId?'selected':''}>${esc(l.name)}</option>`).join(''); const accountOptions='<option value="">Sem perfil vinculado</option>'+(appState?.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${a.id===task?.accountId?'selected':''}>${esc(a.label)}</option>`).join(''); const d=task?.at?new Date(task.at):new Date(Date.now()+3600000); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); const value=d.toISOString().slice(0,16); openDialog(`<h2>${task?'Editar compromisso':'Novo compromisso'}</h2><div class="field"><label for="prod-title">Título</label><input id="prod-title" maxlength="120" value="${esc(task?.title||'')}" placeholder="Ex.: Retornar proposta"></div><div class="field-row"><div class="field"><label for="prod-type">Tipo</label><select id="prod-type"><option value="follow-up">Follow-up</option><option value="ligacao">Ligação agendada</option><option value="retorno">Retorno comercial</option><option value="cotacao">Cotação pendente</option><option value="proposta">Proposta pendente</option><option value="documentacao">Documentação pendente</option><option value="tarefa">Tarefa personalizada</option></select></div><div class="field"><label for="prod-priority">Prioridade</label><select id="prod-priority"><option>baixa</option><option selected>normal</option><option>alta</option><option>urgente</option></select></div></div><div class="field"><label for="prod-at">Data e horário</label><input id="prod-at" type="datetime-local" value="${value}"></div><div class="field-row"><div class="field"><label for="prod-lead">Lead</label><select id="prod-lead">${leadOptions}</select></div><div class="field"><label for="prod-account">Perfil WhatsApp</label><select id="prod-account">${accountOptions}</select></div></div><div class="field"><label for="prod-description">Descrição</label><textarea id="prod-description" maxlength="500">${esc(task?.description||'')}</textarea></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="prod-save-task" data-id="${esc(task?.id||'')}">Salvar compromisso</button></div>`); $('#prod-type').value=task?.type||'follow-up'; $('#prod-priority').value=task?.priority||'normal'; }
+  function notificationKey(kind,ref){return `${kind}:${ref}`;}
+  function rebuildNotifications(){ const now=Date.now(); const next=[...notifications.filter(n=>n.archived)]; (appState?.accounts||[]).forEach(a=>{const s=appState.sessionStatuses?.[a.id]?.state;if(['error','qr'].includes(s)){const id=notificationKey('session',a.id);if(!notifications.some(n=>n.id===id&&!n.archived))next.push({id,type:'session',severity:s==='error'?'error':'warning',title:s==='error'?`Falha na sessão ${a.label}`:`QR pendente em ${a.label}`,detail:'Abra o gerenciamento do perfil para verificar a sessão.',createdAt:new Date().toISOString(),read:false,archived:false});}}); agenda.filter(t=>t.status==='pending'&&Date.parse(t.at)<=now).forEach(t=>{const id=notificationKey('task',t.id);if(!notifications.some(n=>n.id===id&&!n.archived))next.push({id,type:'task',severity:'warning',title:'Compromisso atrasado',detail:t.title,createdAt:new Date().toISOString(),read:false,archived:false});}); notifications=next.slice(-300); if(appState) appState.notifications=notifications; }
+  function renderNotifications(){ rebuildNotifications(); const visible=notifications.filter(n=>!n.archived).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)); return `${heading('ACOMPANHAMENTO','Central de notificações','Pendências do painel, sessões e agenda em um único lugar.', '<button class="btn btn-small" data-action="prod-read-all">Marcar todas como lidas</button>')}<div class="notification-list">${visible.length?visible.map(n=>`<article class="notification-row card ${n.read?'read':''}"><span class="notification-severity ${esc(n.severity)}"></span><div><strong>${esc(n.title)}</strong><small>${esc(n.detail)} · ${esc(when(n.createdAt))}</small></div><div class="toolbar">${!n.read?`<button class="btn btn-small" data-action="prod-read-notification" data-id="${esc(n.id)}">Marcar lida</button>`:''}<button class="btn btn-small" data-action="prod-archive-notification" data-id="${esc(n.id)}">Arquivar</button></div></article>`).join(''):'<div class="empty-inline">Nenhuma notificação pendente.</div>'}</div>`; }
+  async function measure(scenario='actual'){const result=await window.panelApi.memory();const run={id:uid(),at:new Date().toISOString(),scenario,activeSessions:appState?.visibleAccountIds?.length||0,totalMb:result.totalMb,processCount:result.processCount,processes:result.processes||[]};diagnostics.unshift(run);diagnostics=diagnostics.slice(0,50);await persist();return run;}
+  function renderDiagnostics(){const latest=diagnostics[0];return `${heading('OBSERVABILIDADE LOCAL','Laboratório de desempenho','Medições do aplicativo sem coletar conteúdo de conversas, cookies ou credenciais.', '<button class="btn btn-primary" data-action="prod-measure" data-scenario="actual">Medir agora</button>')}<div class="card section-card"><h2>Cenários controlados</h2><p>Usa apenas sessões já abertas; não cria, desconecta ou suspende perfis.</p><div class="toolbar">${[0,1,2,4,8].map(n=>`<button class="btn btn-small" data-action="prod-measure" data-scenario="${n}">${n} sessão${n===1?'':'ões'}</button>`).join('')}</div></div><div class="grid metric-grid"><div class="card metric"><div class="metric-label">Memória total</div><div class="metric-value">${latest?latest.totalMb+' MB':'—'}</div><div class="metric-foot">Medida do Electron</div></div><div class="card metric"><div class="metric-label">Processos</div><div class="metric-value">${latest?.processCount||'—'}</div><div class="metric-foot">No momento da medição</div></div><div class="card metric"><div class="metric-label">Cenário</div><div class="metric-value metric-value-small">${latest?.scenario||'—'}</div><div class="metric-foot">Informativo</div></div></div><div class="card section-card"><div class="section-title"><div><h2>Execuções recentes</h2><p>Os valores são observados no processo do aplicativo; o consumo não é atribuído artificialmente a cada perfil.</p></div><button class="btn btn-small" data-action="prod-export-diagnostics">Exportar JSON</button></div>${diagnostics.length?diagnostics.map(r=>`<div class="activity-row"><i class="activity-dot"></i><div>${r.totalMb} MB · ${r.processCount} processo(s)<small>${when(r.at)}</small></div></div>`).join(''):'<div class="empty-inline">Nenhuma medição executada.</div>'}</div>`;}
+  function renderShortcuts(){const labels={openAgenda:'Abrir agenda',openNotifications:'Abrir notificações',openDiagnostics:'Abrir laboratório',openShortcuts:'Abrir atalhos',newTask:'Novo compromisso',toggleFocus:'Alternar modo foco',undo:'Desfazer'};return `${heading('PREFERÊNCIAS DE TECLADO','Editor de atalhos','Combinações locais ao aplicativo. Campos de texto não são interceptados.', '<button class="btn btn-small" data-action="prod-reset-shortcuts">Restaurar padrões</button>')}<div class="card section-card"><div class="shortcut-list">${Object.entries(shortcuts).map(([key,value])=>`<div class="shortcut-row"><strong>${labels[key]||key}</strong><input class="shortcut-input" data-shortcut="${key}" value="${esc(value)}" maxlength="30"><span class="muted">Local</span></div>`).join('')}</div><div class="dialog-actions"><button class="btn btn-primary" data-action="prod-save-shortcuts">Salvar atalhos</button></div></div>`;}
+  function render(page){if(page==='agenda')return renderAgenda();return null;}
+  async function handleAction(action,button,state){ if(action==='manual-google-calendar') return false; if(!action.startsWith('prod-'))return false; if(['prod-save-task','prod-delete-task','prod-complete-task','prod-add-task'].includes(action)&&!state.vaultCanWrite){toast('O cofre local está bloqueado; não alterei a agenda.','error');return true;} const id=button.dataset.id;
+    if(action==='prod-agenda-view'){agendaView=['list','calendar','dashboard'].includes(button.dataset.view)?button.dataset.view:'list';state.page='agenda';document.querySelectorAll('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page==='agenda'));$('#page-title').textContent='Agenda comercial';renderInto();return true;}
+    if(action==='prod-calendar-month'){agendaCalendarMonth=new Date(agendaCalendarMonth.getFullYear(),agendaCalendarMonth.getMonth()+Number(button.dataset.delta||0),1,12);agendaSelectedDate=window.taskViews.dateKey(agendaCalendarMonth);renderInto();return true;}
+    if(action==='prod-calendar-select'){agendaSelectedDate=button.dataset.date||window.taskViews.dateKey(new Date());renderInto();return true;}
+    if(action==='prod-calendar-today'){agendaCalendarMonth=new Date(new Date().getFullYear(),new Date().getMonth(),1,12);agendaSelectedDate=window.taskViews.dateKey(new Date());renderInto();return true;}
+    if(action==='prod-clear-filters'){agendaFilters={status:'all',period:'all',sort:'due',search:''};renderInto();return true;}
+    if(action==='prod-add-task'){taskDialog();return true;} if(action==='prod-edit-task'){const t=agenda.find(x=>x.id===id);if(t)taskDialog(t);return true;}
+    if(action==='prod-save-task'){const title=$('#prod-title')?.value.trim(),at=$('#prod-at')?.value;if(!title||!at){toast('Informe título e data válidos.','error');return true;}const old=agenda.find(x=>x.id===button.dataset.id);const t=normalizeTask({...old,id:button.dataset.id||uid(),title,description:$('#prod-description')?.value.trim(),type:$('#prod-type')?.value,priority:$('#prod-priority')?.value,at:new Date(at).toISOString(),leadId:$('#prod-lead')?.value,accountId:$('#prod-account')?.value});const i=agenda.findIndex(x=>x.id===t.id);if(i>=0)agenda[i]=t;else agenda.unshift(t);if (window.panelApi?.google && appState?.googleStatus?.connected) { try { const sync = await window.panelApi.google.sync(t, 'agenda'); if (sync?.googleEventId) t.googleEventId = sync.googleEventId; } catch {} } await persist();closeDialog();renderInto();toast('Compromisso salvo.');return true;}
+    if(action==='prod-complete-task'){const t=agenda.find(x=>x.id===id);if(t){t.status='completed';t.completedAt=new Date().toISOString();if (window.panelApi?.google && appState?.googleStatus?.connected) { try { const sync = await window.panelApi.google.sync(t, 'agenda'); if (sync?.googleEventId) t.googleEventId = sync.googleEventId; } catch {} }await persist();renderInto();toast('Compromisso concluído.');}return true;}
+    if(action==='prod-delete-task'){agenda=agenda.filter(x=>x.id!==id);await persist();renderInto();return true;}
+    if(action==='prod-read-notification'){const n=notifications.find(x=>x.id===id);if(n)n.read=true;await persist();renderInto();return true;} if(action==='prod-read-all'){notifications.forEach(n=>n.read=true);await persist();renderInto();return true;} if(action==='prod-archive-notification'){const n=notifications.find(x=>x.id===id);if(n)n.archived=true;await persist();renderInto();return true;}
+    if(action==='prod-measure'){await measure(button.dataset.scenario||'actual');renderInto();toast('Medição registrada.');return true;} if(action==='prod-export-diagnostics'){const blob=new Blob([JSON.stringify(diagnostics,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='diagnostico-painel.json';a.click();URL.revokeObjectURL(a.href);return true;}
+    if(action==='prod-reset-shortcuts'){shortcuts={...shortcutDefaults};saveLocalShortcuts();renderInto();return true;} if(action==='prod-save-shortcuts'){document.querySelectorAll('[data-shortcut]').forEach(i=>shortcuts[i.dataset.shortcut]=i.value.trim().slice(0,30));saveLocalShortcuts();toast('Atalhos salvos.');return true;}
+    return true;
+  }
+  document.addEventListener('change',event=>{
+    const field=event.target.closest('[data-task-filter="agenda"]');
+    if(!field)return;
+    agendaFilters[field.dataset.filterKey]=field.value;
+    renderInto();
+  });
+  document.addEventListener('input',event=>{
+    const field=event.target.closest('[data-task-search="agenda"]');
+    if(!field)return;
+    const cursor=field.selectionStart;
+    agendaFilters.search=field.value;
+    renderInto();
+    const next=document.querySelector('[data-task-search="agenda"]');
+    if(next){next.focus();try{next.setSelectionRange(cursor,cursor);}catch{}}
+  });
+  function renderInto(){ if(appState?.page==='reminders'&&window.panelRender){window.panelRender();return;} const c=$('#page-content');if(c)c.innerHTML=render(appState.page);}
+  function onKeydown(event){if(event.target instanceof Element&&event.target.closest('input,textarea,select,[contenteditable="true"]'))return;const key=[];if(event.ctrlKey)key.push('Ctrl');if(event.altKey)key.push('Alt');if(event.shiftKey)key.push('Shift');if(event.metaKey)key.push('Meta');const k=event.key.length===1?event.key.toUpperCase():event.key;key.push(k);const combo=key.join('+');const action=Object.entries(shortcuts).find(([,v])=>v.toUpperCase()===combo)?.[0];if(!action)return;event.preventDefault();const pages={openAgenda:'reminders'};if(pages[action]){appState.page=pages[action];document.querySelectorAll('.nav-item[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===appState.page));$('#page-title').textContent='Lembretes e Agenda';renderInto();}else if(action==='newTask'){taskDialog();}else if(action==='toggleFocus')document.querySelector('[data-action="sales-toggle-focus"]')?.click();}
+  function init(state,vault={}){appState=state;agenda=Array.isArray(vault.agenda)?vault.agenda.map(normalizeTask):[];notifications=Array.isArray(vault.notifications)?vault.notifications:[];diagnostics=Array.isArray(vault.diagnostics)?vault.diagnostics:[];loadLocalShortcuts();document.addEventListener('keydown',onKeydown);}
+  function replaceData(value={}){if(Array.isArray(value.agenda))agenda=value.agenda.map(normalizeTask);if(Array.isArray(value.notifications))notifications=value.notifications;if(Array.isArray(value.diagnostics))diagnostics=value.diagnostics;}
+  function addWhatsAppNotification(payload){ if(!payload?.id)return; if(!notifications.some(n=>n.id===payload.id)){notifications.unshift({...payload,type:'whatsapp',severity:'info',read:false,archived:false});notifications=notifications.slice(0,300);if(appState)appState.notifications=notifications;void persist();toast(`Nova mensagem em ${payload.accountLabel||'WhatsApp'}.`);if(appState?.page==='notifications')renderInto();} }
+  window.addEventListener('panel-whatsapp-notification', (event)=>addWhatsAppNotification(event.detail));
+  window.productivityTools={init,render,handleAction,replaceData,addWhatsAppNotification,getAgenda:()=>agenda,getNotifications:()=>notifications};
+})();

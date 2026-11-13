@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src https://web.whatsapp.com; object-src 'none'; base-uri 'self';">
+  <title>Painel Multi-sessão</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-mark"><span></span><span></span></div><div class="brand-copy"><strong>Conecta</strong><small>PAINEL LOCAL</small></div><button id="sidebar-toggle" class="collapse-control sidebar-toggle" type="button" data-action="toggle-sidebar" aria-label="Recolher barra lateral" title="Recolher barra lateral">‹</button></div>
+      <div class="workspace-label">OPERAÇÃO DE VENDAS</div>
+      <nav class="nav" aria-label="Navegação principal">
+        <button class="nav-item active" data-page="overview" title="Visão geral"><span class="nav-icon">▦</span>Visão geral</button>
+        <button class="nav-item" data-page="accounts" title="Números WhatsApp"><span class="nav-icon">◉</span>Números WhatsApp <span id="nav-account-count" class="nav-count">0</span></button>
+        <button class="nav-item" data-page="workspace" title="Central WhatsApp"><span class="nav-icon">▣</span>Central WhatsApp</button>
+        <button class="nav-item" data-page="health" title="Central de saúde"><span class="nav-icon">♥</span>Saúde das sessões</button>
+        <div id="session-nav" class="session-nav"></div>
+        <div class="session-nav-hint">Arraste ou use ↑/↓ para ordenar · Ctrl+Shift+1–8 alterna</div>
+        <button class="nav-item" data-page="notes" title="Notas autoadesivas"><span class="nav-icon">▧</span>Anotações</button>
+        <button class="nav-item" data-page="calculator" title="Calculadora padrão"><span class="nav-icon">＋</span>Calculadora</button>
+        <button class="nav-item" data-page="reminders" title="Lembretes e Agenda"><span class="nav-icon">◷</span>Lembretes e Agenda</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="local-card"><span class="local-dot"></span><div><strong>Dados neste computador</strong><small id="storage-status">Verificando proteção…</small></div></div>
+        <button class="nav-item" data-page="settings" title="Configurações"><span class="nav-icon">⚙</span>Configurações</button>
+        <div class="version-label">Painel local · 0.13.0</div>
+      </div>
+    </aside>
+    <main class="main-area">
+      <header id="topbar" class="topbar"><div class="breadcrumb"><span>Conecta</span><b>/</b><strong id="page-title">Visão geral</strong></div>
+      <div id="workspace-tools" class="workspace-tools" hidden>
+        <div class="workspace-tool-head"><div class="inline-mode"><button type="button" data-layout="desktop">Computador</button><button type="button" data-layout="columns">Lado a lado</button><button type="button" data-layout="mobile">Celular</button></div><span id="workspace-columns" class="workspace-columns">1 WhatsApp visível</span><button id="workspace-collapse" class="btn btn-small" type="button" data-action="toggle-workspace-collapse">Recolher WhatsApp</button><button id="workspace-tools-toggle" class="btn btn-small" type="button" data-action="toggle-workspace-tools" aria-expanded="true">⌃ Recolher controles</button></div>
+        <label class="range-control">Largura <output id="width-value">430 px</output><input id="view-width" type="range" min="320" max="1100" step="10" value="430"></label>
+        <label class="range-control">Zoom <output id="zoom-value">100%</output><input id="view-zoom" type="range" min="50" max="200" step="5" value="100"></label>
+        <label class="range-control">Altura <output id="height-value">680 px</output><input id="view-height" type="range" min="360" max="900" step="10" value="680"></label>
+        <div class="drag-control"><small>ARRASTE PARA MOVER</small><div id="position-pad" class="position-pad" title="Arraste o marcador para reposicionar a sessão"><span id="position-marker" class="position-marker">▣</span></div></div>
+        <select id="workspace-extension" class="extension-select" aria-label="Extensão do perfil"></select>
+        <button class="btn btn-small" data-action="launch-extension">Usar extensão</button>
+        <button class="btn btn-small btn-dark" data-action="back-to-whatsapp">Voltar ao WhatsApp</button>
+      </div>
+      <div class="topbar-right"><button class="btn btn-small btn-dark global-whatsapp-back" type="button" data-action="back-to-whatsapp" title="Fechar pop-up e voltar para o WhatsApp">Voltar ao WhatsApp</button><button class="btn btn-small command-open" type="button" data-action="sales-open-command" title="Abrir paleta de comandos (Ctrl+K)">⌘ Comandos</button><select id="quick-session-switch" class="quick-session-switch" aria-label="Trocar de WhatsApp"><option value="">Trocar WhatsApp…</option></select><button class="btn btn-small" type="button" data-action="open-phone-dialog">Abrir conversa</button><button id="theme-toggle" class="btn btn-small theme-toggle" type="button" data-action="toggle-theme" aria-label="Ativar tema escuro">☾ Escuro</button><span class="mode-pill"><i></i>LOCAL</span><button class="avatar" title="Perfil local">V</button><button id="topbar-toggle" class="btn btn-small topbar-toggle" type="button" data-action="toggle-topbar" aria-expanded="true">⌃ Recolher barra superior</button></div></header>
+      <div id="page-content" class="page-content"></div>
+    </main>
+  </div>
+  <dialog id="dialog" class="dialog"><div class="dialog-card"><button class="dialog-close" id="dialog-close" type="button" aria-label="Fechar">×</button><div id="dialog-content"></div></div></dialog>
+  <dialog id="command-dialog" class="dialog command-dialog"><div class="dialog-card"><div class="command-head"><strong>Paleta de comandos</strong><button class="dialog-close" id="command-close" type="button" aria-label="Fechar">×</button></div><input id="command-search" class="response-search" type="search" placeholder="Buscar uma ação…" autocomplete="off"><div id="command-results" class="command-results"></div><small class="field-help">Atalho: Ctrl+K · Esc fecha</small></div></dialog>
+  <button id="focus-exit" class="focus-exit" type="button" data-action="sales-exit-focus" hidden>Sair do modo foco · Esc</button>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <script src="sales-tools.js"></script>
+  <script src="task-views.js"></script>
+  <script src="productivity.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

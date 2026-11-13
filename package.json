@@ -1,0 +1,52 @@
+{
+  "name": "painel-multisessao-wa",
+  "version": "0.16.0",
+  "description": "Painel desktop local para múltiplas sessões WhatsApp, produtividade e integração Google Agenda.",
+  "main": "main.js",
+  "author": "Local Sales Tool",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check main.js && node --check preload.js && node --check renderer.js && node --check productivity.js && node --check google-calendar.js",
+    "test": "node --test",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:win:portable": "electron-builder --win portable",
+    "dist:win:installer": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.9",
+    "extract-zip": "^2.0.1"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "br.com.localsales.painelmultisessao",
+    "productName": "Painel Multi-sessão",
+    "asar": true,
+    "directories": { "output": "release" },
+    "files": [
+      "**/*",
+      "!release{,/**/*}",
+      "!*.rar",
+      "!*.zip",
+      "!*.log",
+      "!apply-*.py"
+    ],
+    "win": {
+      "target": ["nsis", "portable"],
+      "artifactName": "Painel-Multi-sessao-${version}-${arch}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Painel Multi-sessão"
+    },
+    "portable": { "artifactName": "Painel-Multi-sessao-${version}-portable.${ext}" }
+  }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none';">
+  <title>Lembretes · Painel Multi-sessão</title>
+  <link rel="stylesheet" href="reminder-floater.css">
+</head>
+<body>
+  <main class="floater-shell">
+    <header class="floater-header">
+      <div class="floater-drag">
+        <span class="brand-mark" aria-hidden="true">◷</span>
+        <div><strong>Lembretes</strong><small>Sempre no topo · sobre outros aplicativos</small></div>
+      </div>
+      <div class="header-actions">
+        <button class="icon-button" type="button" data-action="open" title="Abrir Lembretes no painel" aria-label="Abrir Lembretes no painel">↗</button>
+        <button class="icon-button close-button" type="button" data-action="hide" title="Ocultar janela" aria-label="Ocultar janela">×</button>
+      </div>
+    </header>
+    <section class="floater-summary">
+      <div><strong id="reminder-total">0</strong><span>lembretes ativos</span></div>
+      <span class="live-pill"><i></i> CONTAGEM AO VIVO</span>
+    </section>
+    <section id="reminder-items" class="reminder-items" aria-live="polite">
+      <div class="empty-state">Carregando lembretes…</div>
+    </section>
+    <footer class="floater-footer"><span>O aplicativo precisa permanecer em execução (pode ficar na bandeja).</span><button type="button" data-action="open">Ver todos</button></footer>
+  </main>
+  <script src="reminder-floater.js"></script>
+</body>
+</html>
