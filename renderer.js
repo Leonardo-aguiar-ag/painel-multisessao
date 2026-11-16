@@ -155,8 +155,8 @@ function accountCard(account) {
   const messageStats = state.messageStats[account.id] || account.messageStats || { received: 0, sent: 0 };
   const running = !['idle', 'suspended'].includes(state.sessionStatuses[account.id]?.state || 'idle');
   return `<article class="account-card card">
-    <div class="account-head"><div class="account-ident"><div class="account-icon">◉</div><div><strong>${esc(account.label)}${unread ? ` <span class="unread-badge">${unread > 99 ? '99+' : unread}</span>` : ''}</strong><small>Aba interna · sessão isolada</small></div></div><span class="status ${status.key}" title="${esc(status.detail)}">${status.label}</span></div>
-    <div class="account-actions"><button class="btn btn-primary btn-small" data-action="open-account" data-id="${esc(account.id)}">Abrir QR / sessão</button><button class="btn btn-small" data-action="open-phone-dialog" data-id="${esc(account.id)}">Abrir conversa</button>${running ? `<button class="btn btn-small" data-action="suspend-account" data-id="${esc(account.id)}">Suspender</button>` : `<button class="btn btn-small" data-action="recover-session" data-id="${esc(account.id)}">Recuperar</button>`}<button class="btn btn-small" data-action="discover-browser-extensions" data-id="${esc(account.id)}">Importar navegador</button><button class="btn btn-small" data-action="install-extension" data-id="${esc(account.id)}">ZIP/pasta</button></div>
+    <div class="account-head"><div class="account-ident"><div class="account-icon">◉</div><div><strong>${esc(account.label)}${unread ? ` <span class="unread-badge">${unread > 99 ? '99+' : unread}</span>` : ''}</strong><small>Aba interna · sessão isolada</small>${(account.tags || []).length ? `<div class="account-tags">${account.tags.map((tag) => `<span class="tag">${esc(tag)}</span>`).join('')}</div>` : ''}</div></div><span class="status ${status.key}" title="${esc(status.detail)}">${status.label}</span></div>
+    <div class="account-actions"><button class="btn btn-primary btn-small" data-action="open-account" data-id="${esc(account.id)}">Abrir QR / sessão</button><button class="btn btn-small" data-action="open-phone-dialog" data-id="${esc(account.id)}">Abrir conversa</button>${running ? `<button class="btn btn-small" data-action="suspend-account" data-id="${esc(account.id)}">Suspender</button>` : `<button class="btn btn-small" data-action="recover-session" data-id="${esc(account.id)}">Recuperar</button>`}<button class="btn btn-small" data-action="discover-browser-extensions" data-id="${esc(account.id)}">Importar navegador</button><button class="btn btn-small" data-action="install-extension" data-id="${esc(account.id)}">ZIP/pasta</button><button class="btn btn-small" data-action="edit-account" data-id="${esc(account.id)}">Editar perfil</button></div>
     ${extensions.length ? `<div class="account-extension-list">${extensions.map((extension) => `<span>${esc(extension.name)}<button type="button" title="Abrir extensão" data-action="open-extension" data-id="${esc(account.id)}" data-extension="${esc(extension.id)}">Usar</button><button type="button" title="Remover extensão" data-action="remove-extension" data-id="${esc(account.id)}" data-extension="${esc(extension.id)}">×</button></span>`).join('')}</div>` : ''}
     <div class="account-foot"><span>${extensions.length} extensão(ões) · recebidas: ${messageStats.received || 0} · enviadas: ${messageStats.sent || 0}</span><button class="btn btn-danger btn-small" data-action="remove-account" data-id="${esc(account.id)}">Remover</button></div>
   </article>`;
@@ -401,7 +401,8 @@ function renderSessionNav() {
   nav.innerHTML = state.accounts.map((account, index) => {
     const status = accountStatus(account);
     const unread = state.unreadCounts[account.id] || 0;
-    return `<div class="session-nav-row ${state.visibleAccountIds.includes(account.id) ? 'visible-session' : ''}" data-session-row data-account-id="${esc(account.id)}" draggable="true" title="Marque para exibir lado a lado ou clique no nome para abrir"><label class="session-select" title="Exibir este WhatsApp"><input type="checkbox" data-toggle-session="${esc(account.id)}" ${state.visibleAccountIds.includes(account.id) ? 'checked' : ''}><span></span></label><button type="button" class="session-nav-open ${account.id === state.selectedAccountId ? 'active' : ''}" data-open-session="${esc(account.id)}" aria-label="Abrir ${esc(account.label)} · ${esc(status.label)}"><span class="session-drag-grip" aria-hidden="true">⠿</span><i class="session-dot ${status.key}"></i><span class="session-nav-name">${esc(account.label)}</span>${unread ? `<b class="unread-badge">${unread > 99 ? '99+' : unread}</b>` : ''}</button><span class="session-order-controls"><button type="button" data-action="move-account-up" data-id="${esc(account.id)}" aria-label="Mover ${esc(account.label)} para cima" title="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" data-action="move-account-down" data-id="${esc(account.id)}" aria-label="Mover ${esc(account.label)} para baixo" title="Mover para baixo" ${index === state.accounts.length - 1 ? 'disabled' : ''}>↓</button></span></div>`;
+    if (account.hiddenInSidebar) return `<div class="session-nav-row is-hidden" data-session-row data-account-id="${esc(account.id)}" title="${esc(account.label)} está oculto na barra lateral"><button type="button" class="session-nav-open" data-open-session="${esc(account.id)}" aria-label="Abrir ${esc(account.label)}"><i class="session-dot ${status.key}"></i><span class="session-nav-name">${esc(account.label)}</span></button><button type="button" class="session-visibility" data-action="toggle-account-sidebar" data-id="${esc(account.id)}" title="Mostrar na barra lateral" aria-label="Mostrar ${esc(account.label)} na barra lateral">◉</button></div>`;
+    return `<div class="session-nav-row ${state.visibleAccountIds.includes(account.id) ? 'visible-session' : ''}" data-session-row data-account-id="${esc(account.id)}" draggable="true" title="${esc(account.label)}"><label class="session-select" title="Exibir este WhatsApp"><input type="checkbox" data-toggle-session="${esc(account.id)}" ${state.visibleAccountIds.includes(account.id) ? 'checked' : ''}><span></span></label><button type="button" class="session-nav-open ${account.id === state.selectedAccountId ? 'active' : ''}" data-open-session="${esc(account.id)}" aria-label="Abrir ${esc(account.label)} · ${esc(status.label)}"><span class="session-drag-grip" aria-hidden="true">⠿</span><i class="session-dot ${status.key}"></i><span class="session-nav-name">${esc(account.label)}</span>${unread ? `<b class="unread-badge">${unread > 99 ? '99+' : unread}</b>` : ''}</button><button type="button" class="session-visibility" data-action="toggle-account-sidebar" data-id="${esc(account.id)}" title="Ocultar ${esc(account.label)} na barra lateral" aria-label="Ocultar ${esc(account.label)} na barra lateral">◌</button><span class="session-order-controls"><button type="button" data-action="move-account-up" data-id="${esc(account.id)}" aria-label="Mover ${esc(account.label)} para cima" title="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" data-action="move-account-down" data-id="${esc(account.id)}" aria-label="Mover ${esc(account.label)} para baixo" title="Mover para baixo" ${index === state.accounts.length - 1 ? 'disabled' : ''}>↓</button></span></div>`;
   }).join('');
   const quick = $('#quick-session-switch');
   if (quick) {
@@ -529,8 +530,13 @@ function openDialog(markup) { dialogContent.innerHTML = markup; dialog.showModal
 function closeDialog() { if (pendingConfirmation) { const resolve = pendingConfirmation; pendingConfirmation = null; resolve(false); } if (dialog.open) dialog.close(); dialogContent.replaceChildren(); }
 function confirmDanger(title, message, label = 'Confirmar ação') { return new Promise((resolve) => { pendingConfirmation = resolve; openDialog(`<h2>${esc(title)}</h2><p>${esc(message)}</p><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-danger" data-action="danger-confirm">${esc(label)}</button></div>`); }); }
 function addAccountDialog() {
-  openDialog(`<h2>Adicionar perfil WhatsApp</h2><p>Dê um nome interno para identificar a sessão, por exemplo “Vendas 1”. Ao confirmar, o painel abrirá essa sessão na Central WhatsApp para carregar o QR de conexão.</p><div class="field"><label for="new-account-label">Nome do perfil</label><input id="new-account-label" maxlength="60" placeholder="Ex.: Vendas 1" autofocus></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-account">Adicionar perfil e abrir QR</button></div>`);
+  openDialog(`<h2>Adicionar perfil WhatsApp</h2><p>Dê um nome interno para identificar a sessão e, se quiser, organize com etiquetas.</p><div class="field"><label for="new-account-label">Nome do perfil</label><input id="new-account-label" maxlength="60" placeholder="Ex.: Vendas 1" autofocus></div><div class="field"><label for="new-account-tags">Etiquetas</label><input id="new-account-tags" maxlength="300" placeholder="Ex.: Equipe, Leads, Manhã"><div class="field-help">Separe as etiquetas por vírgula.</div></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-account">Adicionar perfil e abrir QR</button></div>`);
   $('#new-account-label').focus();
+}
+function editAccountDialog(account) {
+  const tags = Array.isArray(account.tags) ? account.tags.join(', ') : '';
+  openDialog(`<h2>Editar perfil</h2><p>O nome e as etiquetas aparecem na barra lateral, nos atalhos e nos cartões do painel.</p><div class="field"><label for="edit-account-label">Nome do perfil</label><input id="edit-account-label" maxlength="60" value="${esc(account.label)}" autofocus></div><div class="field"><label for="edit-account-tags">Etiquetas</label><input id="edit-account-tags" maxlength="300" value="${esc(tags)}" placeholder="Ex.: Equipe, Leads, Manhã"><div class="field-help">Separe as etiquetas por vírgula.</div></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-account-profile" data-id="${esc(account.id)}">Salvar perfil</button></div>`);
+  $('#edit-account-label').focus();
 }
 function browserExtensionsDialog(accountId, extensions) {
   state.discoveredExtensions = extensions;
@@ -649,6 +655,8 @@ document.addEventListener('click', async (event) => {
     render(); return;
   }
   if (action === 'add-account') { addAccountDialog(); return; }
+  if (action === 'edit-account') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (account) editAccountDialog(account); return; }
+  if (action === 'toggle-account-sidebar') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (!account) return; const result = await window.panelApi.accounts.updateProfile(account.id, { label: account.label, tags: account.tags || [], hiddenInSidebar: !account.hiddenInSidebar }); if (result.ok) { state.accounts = result.accounts; render(); showToast(account.hiddenInSidebar ? `“${account.label}” voltou para a barra lateral.` : `“${account.label}” oculto da barra lateral.`); } return; }
   if (action === 'open-phone-dialog') { openPhoneDialog(button.dataset.id); return; }
   if (action === 'open-phone') {
     const accountId = $('#phone-account')?.value, phone = $('#direct-phone')?.value;
@@ -749,12 +757,23 @@ document.addEventListener('click', async (event) => {
   if (action === 'save-account') {
     const result = await window.panelApi.accounts.add($('#new-account-label')?.value);
     if (!result.ok) { showToast(result.reason === 'account_limit' ? 'Limite local de 8 perfis atingido.' : 'Informe um nome para o perfil.', 'error'); return; }
+    const newTags = ($('#new-account-tags')?.value || '').split(',').map((tag) => tag.trim()).filter(Boolean);
+    if (newTags.length) await window.panelApi.accounts.updateProfile(result.account.id, { label: result.account.label, tags: newTags, hiddenInSidebar: false });
     state.accounts = await window.panelApi.accounts.list();
     state.selectedAccountId = result.account.id;
     addActivity('Perfil adicionado', result.account.label);
     closeDialog();
     await openEmbeddedSession(result.account.id);
     return;
+  }
+  if (action === 'save-account-profile') {
+    const id = button.dataset.id, account = state.accounts.find((item) => item.id === id);
+    if (!account) return;
+    const label = $('#edit-account-label')?.value.trim();
+    const tags = ($('#edit-account-tags')?.value || '').split(',').map((tag) => tag.trim()).filter(Boolean);
+    const result = await window.panelApi.accounts.updateProfile(id, { label, tags, hiddenInSidebar: Boolean(account.hiddenInSidebar) });
+    if (!result.ok) { showToast(result.reason === 'label_required' ? 'Informe um nome para o perfil.' : 'Não foi possível salvar o perfil.', 'error'); return; }
+    state.accounts = result.accounts; closeDialog(); render(); showToast('Perfil atualizado com sucesso.'); return;
   }
   if (action === 'open-account') { await openEmbeddedSession(button.dataset.id); return; }
   if (action === 'workspace-open-selected') { if (state.selectedAccountId) await openEmbeddedSession(state.selectedAccountId); return; }

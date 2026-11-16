@@ -1336,10 +1336,28 @@ ipcMain.handle('accounts:add', (_event, label) => {
   if (!cleanLabel) return { ok: false, reason: 'label_required' };
   const accounts = readAccounts();
   if (accounts.length >= 8) return { ok: false, reason: 'account_limit' };
-  const account = { id: crypto.randomUUID(), label: cleanLabel, connected: false, extensions: [], mediaSettings: normalizeMediaSettings(), createdAt: new Date().toISOString() };
+  const account = { id: crypto.randomUUID(), label: cleanLabel, tags: [], hiddenInSidebar: false, connected: false, extensions: [], mediaSettings: normalizeMediaSettings(), createdAt: new Date().toISOString() };
   accounts.push(account); writeAccounts(accounts);
   refreshTrayMenu();
   return { ok: true, account };
+});
+ipcMain.handle('accounts:update-profile', (_event, accountId, profile = {}) => {
+  const id = normalizeId(accountId);
+  const accounts = readAccounts();
+  const account = accounts.find((item) => item.id === id);
+  if (!account) return { ok: false, reason: 'account_not_found' };
+  const label = String(profile.label || '').trim().slice(0, 60);
+  if (!label) return { ok: false, reason: 'label_required' };
+  const tags = Array.isArray(profile.tags)
+    ? [...new Set(profile.tags.map((tag) => String(tag || '').trim().replace(/\s+/g, ' ').slice(0, 24)).filter(Boolean))].slice(0, 12)
+    : (Array.isArray(account.tags) ? account.tags : []);
+  account.label = label;
+  account.tags = tags;
+  account.hiddenInSidebar = Boolean(profile.hiddenInSidebar);
+  account.updatedAt = new Date().toISOString();
+  try { writeAccounts(accounts); } catch { return { ok: false, reason: 'save_failed' }; }
+  refreshTrayMenu();
+  return { ok: true, account, accounts };
 });
 ipcMain.handle('accounts:mark-connected', (_event, accountId, connected) => {
   const accounts = readAccounts();

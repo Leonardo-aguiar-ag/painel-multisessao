@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('panelApi', {
     recover: (id) => ipcRenderer.invoke('accounts:recover', id),
     unread: () => ipcRenderer.invoke('accounts:unread'),
     add: (label) => ipcRenderer.invoke('accounts:add', label),
+    updateProfile: (id, profile) => ipcRenderer.invoke('accounts:update-profile', id, profile),
     markConnected: (id, connected) => ipcRenderer.invoke('accounts:mark-connected', id, connected),
     updateMediaSettings: (id, settings) => ipcRenderer.invoke('accounts:update-media-settings', id, settings),
     open: (id) => ipcRenderer.invoke('accounts:open', id),

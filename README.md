@@ -12,7 +12,8 @@ Esta pasta é a base-fonte reconstruída a partir dos dois `app.asar` enviados. 
 - Lembretes e Agenda comercial com lista, calendário e dashboard;
 - cofre local cifrado e backup/restauração;
 - notificações, métricas, layout, tray e atualizações;
-- integração Google Agenda por OAuth.
+- integração Google Agenda por OAuth;
+- nomes editáveis, etiquetas por perfil e ocultação individual na barra lateral.
 
 ## Google Agenda
 
@@ -24,6 +25,8 @@ Acesse **Configurações → Google Agenda**, informe as credenciais OAuth de um
 npm install
 npm run check
 npm run dist:win
+# ou gere somente o portátil .exe
+npm run dist:win:portable
 ```
 
 Os artefatos são gravados em `release/`. Para gerar somente o portátil, use `npm run dist:win:portable`; para somente o instalador, use `npm run dist:win:installer`.
