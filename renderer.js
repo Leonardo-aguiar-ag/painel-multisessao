@@ -60,6 +60,47 @@ function quickLinkFiltered() {
   else items.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || a.order - b.order);
   return items;
 }
+function parseBrowserBookmarks(html) {
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const results = [], groups = [];
+  function walk(container, parents = []) {
+    for (const child of [...container.children]) {
+      const anchor = child.matches?.('a[href]') ? child : child.querySelector?.(':scope > a[href]');
+      if (anchor) {
+        try {
+          const parsed = new URL(anchor.getAttribute('href') || '');
+          if (!['http:', 'https:'].includes(parsed.protocol)) continue;
+          const group = parents.filter(Boolean).join(' / ');
+          results.push({ name: (anchor.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80) || parsed.hostname, url: parsed.toString(), group });
+        } catch {}
+        continue;
+      }
+      const heading = child.matches?.('h3') ? child : child.querySelector?.(':scope > h3');
+      const nested = child.matches?.('dl') ? child : child.querySelector?.(':scope > dl');
+      if (heading && nested) { const name = (heading.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 50); if (name) groups.push(name); walk(nested, [...parents, name]); }
+      else if (nested) walk(nested, parents);
+    }
+  }
+  walk(doc.body);
+  return { results, groups: [...new Set(groups)] };
+}
+async function importBrowserBookmarks() {
+  const result = await window.panelApi.tools.importBookmarks();
+  if (!result?.ok) { if (result?.reason !== 'cancelled') showToast(result.reason === 'file_too_large' ? 'O arquivo de favoritos é grande demais (limite de 10 MB).' : 'Não foi possível ler o arquivo de favoritos.', 'error'); return; }
+  const parsed = parseBrowserBookmarks(result.content);
+  if (!parsed.results.length) { showToast('Nenhum favorito HTTP ou HTTPS foi encontrado no arquivo.', 'warn'); return; }
+  const existing = new Set(state.quickLinks.map((item) => `${item.url}|${item.group || ''}`));
+  let added = 0, skipped = 0;
+  for (const bookmark of parsed.results) {
+    const key = `${bookmark.url}|${bookmark.group}`;
+    if (existing.has(key)) { skipped++; continue; }
+    if (bookmark.group && !state.quickLinkGroups.includes(bookmark.group)) state.quickLinkGroups.push(bookmark.group);
+    state.quickLinks.push({ id: uid(), name: bookmark.name, url: bookmark.url, group: bookmark.group, category: '', pinned: false, order: state.quickLinks.length, createdAt: new Date().toISOString() });
+    existing.add(key); added++;
+  }
+  persistQuickLinkGroups(); persistQuickLinks(); render();
+  showToast(`${added} favorito(s) importado(s)${skipped ? `; ${skipped} duplicado(s) ignorado(s)` : ''}.`);
+}
 function quickLinkDialog(link = null) {
   const groups = quickLinkGroups();
   openDialog(`<h2>${link ? 'Editar link rápido' : 'Adicionar link rápido'}</h2><p>Cadastre um site usado no dia a dia. Ele será salvo somente neste computador.</p><div class="field"><label for="quick-link-name">Nome do atalho</label><input id="quick-link-name" maxlength="80" value="${esc(link?.name || '')}" placeholder="Ex.: Google Planilhas" autofocus></div><div class="field"><label for="quick-link-url">Endereço completo</label><input id="quick-link-url" type="url" maxlength="500" value="${esc(link?.url || '')}" placeholder="https://www.exemplo.com"></div><div class="field"><label for="quick-link-group">Grupo</label><select id="quick-link-group"><option value="">Sem grupo</option>${groups.map((group) => `<option value="${esc(group)}" ${link?.group === group ? 'selected' : ''}>${esc(group)}</option>`).join('')}</select><div class="field-help">Para criar um grupo novo, use “Criar grupo” antes de cadastrar o link.</div></div><div class="field"><label for="quick-link-category">Categoria (opcional)</label><input id="quick-link-category" maxlength="40" value="${esc(link?.category || '')}" placeholder="Ex.: Trabalho"></div><label class="checkbox-line"><input id="quick-link-pinned" type="checkbox" ${link?.pinned ? 'checked' : ''}> Deixar este link em destaque</label><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-quick-link" data-id="${esc(link?.id || '')}">Salvar link</button></div>`);
@@ -71,7 +112,7 @@ function renderQuickLinks() {
   const items = quickLinkFiltered(), categories = quickLinkCategories(), groups = quickLinkGroups();
   const names = state.quickLinkGroup !== 'all' && !items.length ? [state.quickLinkGroup] : (state.quickLinkGroup === 'all' && !state.quickLinkSearch && state.quickLinkCategory === 'all' ? [...groups, ''] : [...new Set(items.map((item) => item.group))]);
   const sections = names.map((group) => { const groupItems = items.filter((item) => item.group === group); if (!groupItems.length && state.quickLinkGroup !== group && group !== '') return `<section class="quick-link-group-section"><div class="quick-link-group-heading"><h2>${esc(group)}</h2><span>Grupo vazio</span><button class="btn btn-small btn-danger" data-action="delete-quick-link-group" data-group="${esc(group)}">Excluir grupo</button></div><div class="quick-link-group-empty">Adicione um link a este grupo.</div></section>`; if (!groupItems.length) return ''; return `<section class="quick-link-group-section"><div class="quick-link-group-heading"><h2>${esc(group || 'Sem grupo')}</h2><span>${groupItems.length} link(s)</span>${group ? `<button class="btn btn-small btn-danger" data-action="delete-quick-link-group" data-group="${esc(group)}">Excluir grupo</button>` : ''}</div><div class="quick-links-grid">${groupItems.map(quickLinkCard).join('')}</div></section>`; }).join('');
-  return `${heading('FERRAMENTAS DO DIA A DIA', 'Links Rápidos', 'Acesse seus sites de trabalho em um clique, com grupos, categorias e favoritos organizados.', '<div class="toolbar"><button class="btn" data-action="add-quick-link-group">＋ Criar grupo</button><button class="btn btn-primary" data-action="add-quick-link">＋ Adicionar link</button></div>')}<div class="quick-links-toolbar"><label class="quick-link-search"><span>Pesquisar</span><input data-quick-link-search type="search" maxlength="100" value="${esc(state.quickLinkSearch)}" placeholder="Buscar por nome, endereço ou categoria"></label><label class="quick-link-search"><span>Grupo</span><select data-quick-link-group-filter><option value="all">Todos os grupos</option>${groups.map((group) => `<option value="${esc(group)}" ${state.quickLinkGroup === group ? 'selected' : ''}>${esc(group)}</option>`).join('')}</select></label><label class="quick-link-search"><span>Categoria</span><select data-quick-link-category><option value="all">Todas as categorias</option>${categories.map((category) => `<option value="${esc(category)}" ${state.quickLinkCategory === category ? 'selected' : ''}>${esc(category)}</option>`).join('')}</select></label><label class="quick-link-search"><span>Ordenar</span><select data-quick-link-sort><option value="custom" ${state.quickLinkSort === 'custom' ? 'selected' : ''}>Personalizada</option><option value="name" ${state.quickLinkSort === 'name' ? 'selected' : ''}>Nome</option><option value="category" ${state.quickLinkSort === 'category' ? 'selected' : ''}>Categoria</option></select></label></div>${state.quickLinks.length ? (sections || '<div class="card empty-state"><strong>Nenhum link encontrado</strong><p>Altere a busca ou selecione outro grupo ou categoria.</p></div>') : '<div class="card empty-state quick-links-empty"><div class="empty-mark">↗</div><strong>Nenhum link rápido cadastrado</strong><p>Adicione seus sites mais usados para encontrá-los na barra lateral.</p><button class="btn btn-primary" data-action="add-quick-link">＋ Adicionar primeiro link</button></div>'}`;
+  return `${heading('FERRAMENTAS DO DIA A DIA', 'Links Rápidos', 'Acesse seus sites de trabalho em um clique, com grupos, categorias e favoritos organizados.', '<div class="toolbar"><button class="btn" data-action="import-browser-bookmarks">⇩ Importar favoritos</button><button class="btn" data-action="add-quick-link-group">＋ Criar grupo</button><button class="btn btn-primary" data-action="add-quick-link">＋ Adicionar link</button></div>')}<div class="quick-links-toolbar"><label class="quick-link-search"><span>Pesquisar</span><input data-quick-link-search type="search" maxlength="100" value="${esc(state.quickLinkSearch)}" placeholder="Buscar por nome, endereço ou categoria"></label><label class="quick-link-search"><span>Grupo</span><select data-quick-link-group-filter><option value="all">Todos os grupos</option>${groups.map((group) => `<option value="${esc(group)}" ${state.quickLinkGroup === group ? 'selected' : ''}>${esc(group)}</option>`).join('')}</select></label><label class="quick-link-search"><span>Categoria</span><select data-quick-link-category><option value="all">Todas as categorias</option>${categories.map((category) => `<option value="${esc(category)}" ${state.quickLinkCategory === category ? 'selected' : ''}>${esc(category)}</option>`).join('')}</select></label><label class="quick-link-search"><span>Ordenar</span><select data-quick-link-sort><option value="custom" ${state.quickLinkSort === 'custom' ? 'selected' : ''}>Personalizada</option><option value="name" ${state.quickLinkSort === 'name' ? 'selected' : ''}>Nome</option><option value="category" ${state.quickLinkSort === 'category' ? 'selected' : ''}>Categoria</option></select></label></div>${state.quickLinks.length ? (sections || '<div class="card empty-state"><strong>Nenhum link encontrado</strong><p>Altere a busca ou selecione outro grupo ou categoria.</p></div>') : '<div class="card empty-state quick-links-empty"><div class="empty-mark">↗</div><strong>Nenhum link rápido cadastrado</strong><p>Adicione seus sites mais usados para encontrá-los na barra lateral.</p><button class="btn btn-primary" data-action="add-quick-link">＋ Adicionar primeiro link</button></div>'}`;
 }
 function applyTheme(theme = state.theme, persist = true) {
   state.theme = theme === 'dark' ? 'dark' : 'light';
@@ -721,6 +762,7 @@ document.addEventListener('click', async (event) => {
     if (state.selectedAccountId) await window.panelApi.accounts.open(state.selectedAccountId);
     render(); return;
   }
+  if (action === 'import-browser-bookmarks') { await importBrowserBookmarks(); return; }
   if (action === 'add-quick-link-group') { quickLinkGroupDialog(); return; }
   if (action === 'save-quick-link-group') { const name = ($('#quick-link-group-name')?.value || '').trim().slice(0, 50); if (!name) { showToast('Informe um nome para o grupo.', 'error'); return; } if (quickLinkGroups().some((group) => group.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'))) { showToast('Já existe um grupo com esse nome.', 'error'); return; } state.quickLinkGroups.push(name); persistQuickLinkGroups(); closeDialog(); state.quickLinkGroup = name; render(); showToast('Grupo criado.'); return; }
   if (action === 'delete-quick-link-group') { const name = button.dataset.group || ''; if (!name || !(await confirmDanger('Excluir grupo', `Os links do grupo “${name}” não serão apagados; voltarão para “Sem grupo”.`, 'Excluir grupo'))) return; state.quickLinkGroups = state.quickLinkGroups.filter((group) => group !== name); state.quickLinks.forEach((item) => { if (item.group === name) item.group = ''; }); persistQuickLinkGroups(); persistQuickLinks(); if (state.quickLinkGroup === name) state.quickLinkGroup = 'all'; render(); showToast('Grupo excluído; os links foram preservados.'); return; }

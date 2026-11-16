@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('panelApi', {
     openUrl: (url) => ipcRenderer.invoke('tools:open-url', url),
     dial: (phone) => ipcRenderer.invoke('tools:dial', phone),
     openText: () => ipcRenderer.invoke('tools:open-text'),
+    importBookmarks: () => ipcRenderer.invoke('tools:import-bookmarks'),
     saveText: (title, content) => ipcRenderer.invoke('tools:save-text', title, content)
   },
   updates: {

@@ -1534,6 +1534,16 @@ ipcMain.handle('tools:dial', async (_event, value) => {
   try { await shell.openExternal(`tel:+55${national}`); return { ok: true }; }
   catch { return { ok: false, reason: 'no_dialer' }; }
 });
+ipcMain.handle('tools:import-bookmarks', async () => {
+  try {
+    const picked = await dialog.showOpenDialog(mainWindow, { title: 'Importar favoritos do navegador', properties: ['openFile'], filters: [{ name: 'Favoritos HTML', extensions: ['html', 'htm'] }] });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, reason: 'cancelled' };
+    const filePath = picked.filePaths[0], info = fs.statSync(filePath);
+    if (!info.isFile() || info.size > 10 * 1024 * 1024) return { ok: false, reason: 'file_too_large' };
+    const content = fs.readFileSync(filePath, 'utf8');
+    return { ok: true, fileName: path.basename(filePath), content };
+  } catch { return { ok: false, reason: 'read_failed' }; }
+});
 ipcMain.handle('tools:open-text', async () => {
   try {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Abrir anotação de texto', properties: ['openFile'], filters: [{ name: 'Arquivos de texto', extensions: ['txt'] }] });
