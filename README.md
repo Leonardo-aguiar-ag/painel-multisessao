@@ -14,7 +14,7 @@ Esta pasta é a base-fonte reconstruída a partir dos dois `app.asar` enviados. 
 - notificações, métricas, layout, tray e atualizações;
 - integração Google Agenda por OAuth;
 - nomes editáveis, etiquetas por perfil e ocultação individual na barra lateral;
-- Links Rápidos com favoritos, categorias, pesquisa, ordenação, destaque, favicon e arrastar/soltar.
+- Links Rápidos com grupos, favoritos, categorias, pesquisa, ordenação, destaque, favicon e arrastar/soltar.
 
 ## Google Agenda
 
