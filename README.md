@@ -13,7 +13,8 @@ Esta pasta é a base-fonte reconstruída a partir dos dois `app.asar` enviados. 
 - cofre local cifrado e backup/restauração;
 - notificações, métricas, layout, tray e atualizações;
 - integração Google Agenda por OAuth;
-- nomes editáveis, etiquetas por perfil e ocultação individual na barra lateral.
+- nomes editáveis, etiquetas por perfil e ocultação individual na barra lateral;
+- Links Rápidos com favoritos, categorias, pesquisa, ordenação, destaque, favicon e arrastar/soltar.
 
 ## Google Agenda
 
@@ -30,5 +31,7 @@ npm run dist:win:portable
 ```
 
 Os artefatos são gravados em `release/`. Para gerar somente o portátil, use `npm run dist:win:portable`; para somente o instalador, use `npm run dist:win:installer`.
+
+Os Links Rápidos são armazenados localmente no armazenamento da interface deste computador; eles não são enviados para a nuvem.
 
 O instalador não embute credenciais Google. Elas são configuradas pelo usuário e armazenadas pelo `safeStorage` do Electron.

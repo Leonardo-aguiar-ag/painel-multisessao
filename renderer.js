@@ -3,14 +3,14 @@ const content = $('#page-content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
 const appShell = $('.app-shell');
-const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões' };
+const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', 'quick-links': 'Links Rápidos' };
 const state = {
   page: 'overview', accounts: [], selectedAccountId: '', focusMode: false, responseProfileFilter: 'all',
   viewLayout: { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3 },
   activity: [], agenda: [], notifications: [], diagnostics: [], sessionStatuses: {}, messageStats: {}, responses: [], reminders: [], unreadCounts: {}, responseSearch: '', secureStorageAvailable: false, vaultCanWrite: false, vaultState: 'uninitialized', vaultWriteWarned: false, theme: 'light',
   preferences: { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, restoreSessionsOnLaunch: true, updateFeed: '', updaterSupported: false }, mediaSystemStatus: { platform: '', microphone: 'unknown', camera: 'unknown' }, memory: null, updateInfo: { state: 'idle' },
   workspaceCollapsed: false, workspaceToolsCollapsed: false, sidebarCollapsed: false, topbarCollapsed: false, visibleAccountIds: [],
-  discoveredExtensions: [], dashboardHidden: [], googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }
+  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkSort: 'custom', googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }
 };
 let pendingConfirmation = null;
 let rendererReady = false;
@@ -29,6 +29,41 @@ let unifiedSelectedDate = window.taskViews.dateKey(new Date());
 
 function readUiPreference(key, fallback) {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+}
+function loadQuickLinks() {
+  try {
+    const stored = JSON.parse(localStorage.getItem('quick-links') || '[]');
+    if (!Array.isArray(stored)) return [];
+    return stored.map((item, index) => {
+      let url = '';
+      try { const parsed = new URL(String(item.url || '')); if (!['http:', 'https:'].includes(parsed.protocol)) return null; url = parsed.toString(); } catch { return null; }
+      return { id: typeof item.id === 'string' && item.id ? item.id : uid(), name: String(item.name || item.title || url).trim().slice(0, 80), url, category: String(item.category || '').trim().slice(0, 40), pinned: Boolean(item.pinned), order: Number.isFinite(Number(item.order)) ? Number(item.order) : index, createdAt: item.createdAt || new Date().toISOString() };
+    }).filter(Boolean).slice(0, 200).sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || a.order - b.order);
+  } catch { return []; }
+}
+function persistQuickLinks() {
+  try { localStorage.setItem('quick-links', JSON.stringify(state.quickLinks.map((item, index) => ({ ...item, order: index })))); return true; } catch { return false; }
+}
+function quickLinkHost(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } }
+function quickLinkFavicon(url) { try { return `${new URL(url).origin}/favicon.ico`; } catch { return ''; } }
+function quickLinkCategories() { return [...new Set(state.quickLinks.map((item) => item.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR')); }
+function quickLinkFiltered() {
+  const query = state.quickLinkSearch.trim().toLocaleLowerCase('pt-BR');
+  let items = state.quickLinks.filter((item) => (!query || `${item.name} ${item.url} ${item.category}`.toLocaleLowerCase('pt-BR').includes(query)) && (state.quickLinkCategory === 'all' || item.category === state.quickLinkCategory));
+  if (state.quickLinkSort === 'name') items.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  else if (state.quickLinkSort === 'category') items.sort((a, b) => (a.category || 'Sem categoria').localeCompare(b.category || 'Sem categoria', 'pt-BR') || a.name.localeCompare(b.name, 'pt-BR'));
+  else items.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || a.order - b.order);
+  return items;
+}
+function quickLinkDialog(link = null) {
+  openDialog(`<h2>${link ? 'Editar link rápido' : 'Adicionar link rápido'}</h2><p>Cadastre um site usado no dia a dia. Ele será salvo somente neste computador.</p><div class="field"><label for="quick-link-name">Nome do atalho</label><input id="quick-link-name" maxlength="80" value="${esc(link?.name || '')}" placeholder="Ex.: Google Planilhas" autofocus></div><div class="field"><label for="quick-link-url">Endereço completo</label><input id="quick-link-url" type="url" maxlength="500" value="${esc(link?.url || '')}" placeholder="https://www.exemplo.com"></div><div class="field"><label for="quick-link-category">Categoria (opcional)</label><input id="quick-link-category" maxlength="40" value="${esc(link?.category || '')}" placeholder="Ex.: Trabalho"></div><label class="checkbox-line"><input id="quick-link-pinned" type="checkbox" ${link?.pinned ? 'checked' : ''}> Deixar este link em destaque</label><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-quick-link" data-id="${esc(link?.id || '')}">Salvar link</button></div>`);
+  $('#quick-link-name').focus();
+}
+function renderQuickLinks() {
+  const items = quickLinkFiltered();
+  const categories = quickLinkCategories();
+  const cards = items.map((item) => `<article class="quick-link-card card ${item.pinned ? 'is-pinned' : ''}" draggable="true" data-quick-link-id="${esc(item.id)}"><button class="quick-link-open" type="button" data-action="open-quick-link" data-id="${esc(item.id)}" title="Abrir ${esc(item.url)}"><span class="quick-link-icon"><img src="${esc(quickLinkFavicon(item.url))}" alt="" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>${esc((item.name || '?').slice(0, 1).toUpperCase())}</span></span><span class="quick-link-copy"><strong>${esc(item.name)}</strong><small>${esc(quickLinkHost(item.url))}</small>${item.category ? `<span class="tag">${esc(item.category)}</span>` : ''}</span></button><div class="quick-link-actions"><button class="btn btn-small" data-action="toggle-quick-link-pin" data-id="${esc(item.id)}" title="${item.pinned ? 'Remover destaque' : 'Destacar'}">${item.pinned ? '★' : '☆'}</button><button class="btn btn-small" data-action="edit-quick-link" data-id="${esc(item.id)}">Editar</button><button class="btn btn-danger btn-small" data-action="delete-quick-link" data-id="${esc(item.id)}">Excluir</button></div></article>`).join('');
+  return `${heading('FERRAMENTAS DO DIA A DIA', 'Links Rápidos', 'Acesse seus sites de trabalho em um clique, com categorias e favoritos organizados.', '<button class="btn btn-primary" data-action="add-quick-link">＋ Adicionar link</button>')}<div class="quick-links-toolbar"><label class="quick-link-search"><span>Pesquisar</span><input data-quick-link-search type="search" maxlength="100" value="${esc(state.quickLinkSearch)}" placeholder="Buscar por nome, endereço ou categoria"></label><label class="quick-link-search"><span>Categoria</span><select data-quick-link-category><option value="all">Todas as categorias</option>${categories.map((category) => `<option value="${esc(category)}" ${state.quickLinkCategory === category ? 'selected' : ''}>${esc(category)}</option>`).join('')}</select></label><label class="quick-link-search"><span>Ordenar</span><select data-quick-link-sort><option value="custom" ${state.quickLinkSort === 'custom' ? 'selected' : ''}>Personalizada</option><option value="name" ${state.quickLinkSort === 'name' ? 'selected' : ''}>Nome</option><option value="category" ${state.quickLinkSort === 'category' ? 'selected' : ''}>Categoria</option></select></label></div>${state.quickLinks.length ? (cards ? `<div class="quick-links-grid" data-quick-links-grid>${cards}</div>` : '<div class="card empty-state"><strong>Nenhum link encontrado</strong><p>Altere a busca ou selecione outra categoria.</p></div>') : '<div class="card empty-state quick-links-empty"><div class="empty-mark">↗</div><strong>Nenhum link rápido cadastrado</strong><p>Adicione seus sites mais usados para encontrá-los na barra lateral.</p><button class="btn btn-primary" data-action="add-quick-link">＋ Adicionar primeiro link</button></div>'}`;
 }
 function applyTheme(theme = state.theme, persist = true) {
   state.theme = theme === 'dark' ? 'dark' : 'light';
@@ -510,7 +545,7 @@ function renderWorkspaceTools() {
 }
 window.addEventListener('resize', () => { if (state.page === 'workspace') renderWorkspaceTools(); });
 function render() {
-  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings };
+  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks };
   const extraPage = window.salesTools?.render?.(state.page, state);
   const productivityPage = window.productivityTools?.render?.(state.page, state);
   content.innerHTML = extraPage ?? productivityPage ?? (renderers[state.page] || renderOverview)();
@@ -585,6 +620,25 @@ document.addEventListener('input', (event) => {
   const next=document.querySelector('[data-task-search="reminders"]');
   if(next){next.focus();try{next.setSelectionRange(cursor,cursor);}catch{}}
 });
+document.addEventListener('input', (event) => {
+  const field = event.target.closest('[data-quick-link-search]');
+  if (!field) return;
+  state.quickLinkSearch = field.value;
+  render();
+  const next = document.querySelector('[data-quick-link-search]');
+  if (next) { next.focus(); next.setSelectionRange(state.quickLinkSearch.length, state.quickLinkSearch.length); }
+});
+document.addEventListener('change', (event) => {
+  const category = event.target.closest('[data-quick-link-category]');
+  const sort = event.target.closest('[data-quick-link-sort]');
+  if (category) { state.quickLinkCategory = category.value; render(); }
+  if (sort) { state.quickLinkSort = sort.value; render(); }
+});
+let draggedQuickLinkId = '';
+document.addEventListener('dragstart', (event) => { const card = event.target.closest('[data-quick-link-id]'); if (card) { draggedQuickLinkId = card.dataset.quickLinkId; card.classList.add('dragging'); } });
+document.addEventListener('dragover', (event) => { const card = event.target.closest('[data-quick-link-id]'); if (draggedQuickLinkId && card) { event.preventDefault(); card.classList.add('drag-over'); } });
+document.addEventListener('drop', (event) => { const card = event.target.closest('[data-quick-link-id]'); if (!draggedQuickLinkId || !card) return; event.preventDefault(); const targetId = card.dataset.quickLinkId; const from = state.quickLinks.findIndex((item) => item.id === draggedQuickLinkId), to = state.quickLinks.findIndex((item) => item.id === targetId); if (from >= 0 && to >= 0 && from !== to) { const [moved] = state.quickLinks.splice(from, 1); state.quickLinks.splice(to, 0, moved); persistQuickLinks(); render(); showToast('Ordem dos links salva.'); } draggedQuickLinkId = ''; });
+document.addEventListener('dragend', () => { draggedQuickLinkId = ''; document.querySelectorAll('.dragging,.drag-over').forEach((item) => item.classList.remove('dragging', 'drag-over')); });
 $('#dialog-close').addEventListener('click', closeDialog);
 dialog.addEventListener('click', (event) => { if (event.target === dialog) closeDialog(); });
 document.addEventListener('click', async (event) => {
@@ -656,6 +710,19 @@ document.addEventListener('click', async (event) => {
     try { localStorage.setItem('workspace-collapsed', 'false'); } catch {}
     if (state.selectedAccountId) await window.panelApi.accounts.open(state.selectedAccountId);
     render(); return;
+  }
+  if (action === 'add-quick-link') { quickLinkDialog(); return; }
+  if (action === 'open-quick-link') { const item = state.quickLinks.find((link) => link.id === button.dataset.id); if (!item) return; const result = await window.panelApi.tools.openUrl(item.url); if (!result?.ok) showToast('Não foi possível abrir este link.', 'error'); return; }
+  if (action === 'edit-quick-link') { const item = state.quickLinks.find((link) => link.id === button.dataset.id); if (item) quickLinkDialog(item); return; }
+  if (action === 'toggle-quick-link-pin') { const item = state.quickLinks.find((link) => link.id === button.dataset.id); if (!item) return; item.pinned = !item.pinned; persistQuickLinks(); render(); showToast(item.pinned ? 'Link destacado.' : 'Destaque removido.'); return; }
+  if (action === 'delete-quick-link') { const item = state.quickLinks.find((link) => link.id === button.dataset.id); if (!item || !(await confirmDanger('Excluir link rápido', `O link “${item.name}” será removido deste computador.`, 'Excluir'))) return; state.quickLinks = state.quickLinks.filter((link) => link.id !== item.id); persistQuickLinks(); render(); showToast('Link excluído.'); return; }
+  if (action === 'save-quick-link') {
+    const name = ($('#quick-link-name')?.value || '').trim(), rawUrl = ($('#quick-link-url')?.value || '').trim(), category = ($('#quick-link-category')?.value || '').trim().slice(0, 40), id = button.dataset.id || uid();
+    let url;
+    try { const parsed = new URL(rawUrl); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(); url = parsed.toString(); } catch { showToast('Informe uma URL HTTP ou HTTPS válida.', 'error'); return; }
+    if (!name) { showToast('Informe um nome para o atalho.', 'error'); return; }
+    const item = { id, name: name.slice(0, 80), url: url.slice(0, 500), category, pinned: Boolean($('#quick-link-pinned')?.checked), order: state.quickLinks.find((link) => link.id === id)?.order ?? state.quickLinks.length, createdAt: state.quickLinks.find((link) => link.id === id)?.createdAt || new Date().toISOString() };
+    const index = state.quickLinks.findIndex((link) => link.id === id); if (index >= 0) state.quickLinks[index] = item; else state.quickLinks.push(item); persistQuickLinks(); closeDialog(); render(); showToast(index >= 0 ? 'Link atualizado.' : 'Link rápido salvo.'); return;
   }
   if (action === 'add-account') { addAccountDialog(); return; }
   if (action === 'edit-account') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (account) editAccountDialog(account); return; }
@@ -1044,6 +1111,7 @@ async function init() {
   state.sidebarCollapsed = false;
   state.topbarCollapsed = false;
   try { state.dashboardHidden = JSON.parse(localStorage.getItem('dashboard-hidden') || '[]'); } catch { state.dashboardHidden = []; }
+  state.quickLinks = loadQuickLinks();
   applyTheme(state.theme, Boolean(readUiPreference('panel-theme', ''))); applyShellLayout();
   const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus] = await Promise.all([
     window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),

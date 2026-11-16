@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src https://web.whatsapp.com; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-src https://web.whatsapp.com; object-src 'none'; base-uri 'self';">
   <title>Painel Multi-sessão</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,6 +17,7 @@
         <button class="nav-item" data-page="accounts" title="Números WhatsApp"><span class="nav-icon">◉</span>Números WhatsApp <span id="nav-account-count" class="nav-count">0</span></button>
         <button class="nav-item" data-page="workspace" title="Central WhatsApp"><span class="nav-icon">▣</span>Central WhatsApp</button>
         <button class="nav-item" data-page="health" title="Central de saúde"><span class="nav-icon">♥</span>Saúde das sessões</button>
+        <button class="nav-item" data-page="quick-links" title="Links Rápidos"><span class="nav-icon">↗</span>Links Rápidos</button>
         <div id="session-nav" class="session-nav"></div>
         <div class="session-nav-hint">Arraste ou use ↑/↓ para ordenar · Ctrl+Shift+1–8 alterna</div>
         <button class="nav-item" data-page="notes" title="Notas autoadesivas"><span class="nav-icon">▧</span>Anotações</button>

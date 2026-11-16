@@ -1520,7 +1520,7 @@ ipcMain.handle('tools:lookup-cep', async (_event, value) => {
   } catch { return { ok: false, reason: 'service_unavailable' }; }
 });
 ipcMain.handle('tools:open-url', async (_event, value) => {
-  try { const target = new URL(String(value || '')); if (target.origin !== 'https://calendar.google.com' || target.pathname !== '/calendar/render' || target.searchParams.get('action') !== 'TEMPLATE') return { ok: false, reason: 'invalid_url' }; await shell.openExternal(target.toString()); return { ok: true }; } catch { return { ok: false, reason: 'invalid_url' }; }
+  try { const target = new URL(String(value || '')); if (!['http:', 'https:'].includes(target.protocol)) return { ok: false, reason: 'invalid_url' }; await shell.openExternal(target.toString()); return { ok: true }; } catch { return { ok: false, reason: 'invalid_url' }; }
 });
 ipcMain.handle('tools:open-official-site', async (_event, siteId) => {
   if (typeof siteId !== 'string' || !Object.hasOwn(OFFICIAL_SITE_URLS, siteId)) return { ok: false, reason: 'invalid_site' };
