@@ -49,6 +49,7 @@ A versão atual implementa a primeira rodada dos sprints solicitados:
 - preserva a Inbox operacional unificada, próxima ação, presets de layout e fluxo de confirmação/permissões de extensões já existentes no produto.
 - separa sessão apenas oculta de sessão suspensa: navegar para outra tela oculta a view sem destruí-la, enquanto bloquear o painel, suspender manualmente, exceder RAM ou atingir o tempo configurado encerra a view e preserva os dados locais;
 - permite configurar suspensão automática por inatividade em **Configurações → Tray e uso de memória**, com proteção para a sessão atualmente visível.
+- aplica throttling do Chromium às views ocultas e, na atualização para a política de memória, usa suspensão após 10 minutos, limite de 1536 MB e não reabre todos os perfis automaticamente; essas opções podem ser alteradas nas configurações.
 
 O backup cifrado agora inclui um conjunto limitado de cookies da sessão WhatsApp por perfil, com restauração segura na partição isolada correspondente. IndexedDB completo, tokens internos, arquivos locais não exportáveis e extensões ainda não fazem parte do formato; alguns backups ainda podem exigir novo QR Code. A frase secreta deve ser guardada separadamente.
 

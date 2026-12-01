@@ -67,7 +67,7 @@ let viewLayout = { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3, gap
 let chromeLayout = { sidebarCollapsed: false, topbarCollapsed: false, workspaceToolsCollapsed: false, focusMode: false };
 let tray = null;
 let forceQuit = false;
-let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, autoSuspendAfterMinutes: 0, memoryLimitMb: 0, lockAfterMinutes: 0, restoreSessionsOnLaunch: true, updateFeed: '' };
+let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: true, autoSuspendAfterMinutes: 10, memoryLimitMb: 1536, lockAfterMinutes: 0, restoreSessionsOnLaunch: false, updateFeed: '' };
 let memoryGuardTimer = null;
 let idleGuardTimer = null;
 const sessionActivityAt = new Map();
@@ -84,17 +84,26 @@ const appLock = createAppLock({ app, safeStorage });
 function readAppPreferences() {
   try {
     const value = JSON.parse(fs.readFileSync(dataPath('preferences.json'), 'utf8'));
+    const needsMemoryPolicyMigration = !Object.hasOwn(value, 'memoryPolicyVersion');
     appPreferences = {
       closeToTray: value.closeToTray !== false,
       startWithWindows: Boolean(value.startWithWindows),
       preventSleep: Boolean(value.preventSleep),
-      autoSuspendInactive: Boolean(value.autoSuspendInactive),
-      autoSuspendAfterMinutes: Number.isFinite(Number(value.autoSuspendAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.autoSuspendAfterMinutes)))) : 0,
-      memoryLimitMb: Number.isFinite(Number(value.memoryLimitMb)) ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 0,
+      autoSuspendInactive: Object.hasOwn(value, 'autoSuspendInactive') ? Boolean(value.autoSuspendInactive) : true,
+      autoSuspendAfterMinutes: Number.isFinite(Number(value.autoSuspendAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.autoSuspendAfterMinutes)))) : 10,
+      memoryLimitMb: Number.isFinite(Number(value.memoryLimitMb)) && Number(value.memoryLimitMb) > 0 ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 1536,
       lockAfterMinutes: Number.isFinite(Number(value.lockAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.lockAfterMinutes)))) : 0,
-      restoreSessionsOnLaunch: value.restoreSessionsOnLaunch !== false,
+      restoreSessionsOnLaunch: Object.hasOwn(value, 'restoreSessionsOnLaunch') ? value.restoreSessionsOnLaunch !== false : false,
       updateFeed: typeof value.updateFeed === 'string' && value.updateFeed.startsWith('https://') ? value.updateFeed.slice(0, 500) : ''
     };
+    if (needsMemoryPolicyMigration) {
+      appPreferences.autoSuspendInactive = true;
+      appPreferences.autoSuspendAfterMinutes = 10;
+      appPreferences.memoryLimitMb = 1536;
+      appPreferences.restoreSessionsOnLaunch = false;
+      appPreferences.memoryPolicyVersion = 1;
+      writeAppPreferences();
+    }
   } catch { /* Primeira inicialização usa padrões locais seguros. */ }
   return appPreferences;
 }
@@ -784,7 +793,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       webPreferences: {
         session: getAccountSession(id),
         spellcheck: true, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
-        backgroundThrottling: false
+        backgroundThrottling: true
       }
     });
     view.webContents.setUserAgent(waUserAgent);
@@ -812,7 +821,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
             sandbox: true,
             webSecurity: true,
             spellcheck: true,
-            backgroundThrottling: false
+            backgroundThrottling: true
           }
         },
         createWindow: (options) => createWhatsAppCallWindow(id, view.webContents, options)
@@ -1139,7 +1148,7 @@ async function openExtensionPopup(accountId, extensionId) {
       webPreferences: {
         session: getAccountSession(id),
         spellcheck: true, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
-        backgroundThrottling: false
+        backgroundThrottling: true
       }
     });
     popupView.webContents.setUserAgent(waUserAgent);
