@@ -14,6 +14,13 @@ const state = {
 };
 let pendingConfirmation = null;
 let rendererReady = false;
+let renderDebounceTimer = null;
+let googlePollTimer = null;
+let reminderPollTimer = null;
+function scheduleRender(delay = 150) {
+  clearTimeout(renderDebounceTimer);
+  renderDebounceTimer = setTimeout(() => { renderDebounceTimer = null; render(); }, delay);
+}
 let pendingReminderCommands = [];
 let appLockStatus = { configured: false };
 let appLocked = false;
@@ -639,6 +646,9 @@ function extensionFailure(reason) {
     archive_too_large: 'O arquivo ZIP excede o limite de 50 MB.',
     extension_too_large: 'A extensão excede o limite local de 150 MB.',
     archive_invalid: 'Não foi possível extrair esse ZIP.',
+    archive_path_traversal: 'O ZIP contém um caminho inseguro e foi bloqueado.',
+    archive_symlink_not_allowed: 'O ZIP contém link simbólico e foi bloqueado por segurança.',
+    archive_path_invalid: 'O ZIP contém um caminho de arquivo inválido.',
     candidate_expired: 'A lista de extensões expirou. Busque novamente no navegador.',
     source_changed: 'A pasta da extensão mudou ou foi removida. Busque novamente.',
     too_many_extension_files: 'A extensão tem arquivos demais para a importação local (limite de 25 mil).',
@@ -665,7 +675,7 @@ document.addEventListener('input', (event) => {
   if(!field)return;
   const cursor=field.selectionStart;
   reminderFilters.search=field.value;
-  render();
+  scheduleRender(150);
   const next=document.querySelector('[data-task-search="reminders"]');
   if(next){next.focus();try{next.setSelectionRange(cursor,cursor);}catch{}}
 });
@@ -1144,7 +1154,7 @@ async function pullGoogleChanges() {
     state.googleStatus = await window.panelApi.google.status();
   } catch {}
 }
-function showAppLock() { appLocked = true; openDialog(`<h2>Painel bloqueado</h2><p>Informe a senha para continuar.</p><div class="field"><label for="unlock-password">Senha</label><input id="unlock-password" type="password" autocomplete="current-password"></div><div class="dialog-actions"><button class="btn btn-primary" data-action="unlock-app">Desbloquear</button></div>`); $('#unlock-password')?.focus(); }
+function showAppLock() { appLocked = true; void window.panelApi.lock.engage?.(); openDialog(`<h2>Painel bloqueado</h2><p>Informe a senha para continuar.</p><div class="field"><label for="unlock-password">Senha</label><input id="unlock-password" type="password" autocomplete="current-password"></div><div class="dialog-actions"><button class="btn btn-primary" data-action="unlock-app">Desbloquear</button></div>`); $('#unlock-password')?.focus(); }
 function resetLockTimer() { if (!appLockStatus.configured || !state.preferences.lockAfterMinutes) return; clearTimeout(lockIdleTimer); lockIdleTimer = setTimeout(() => { if (!appLocked) showAppLock(); }, state.preferences.lockAfterMinutes * 60000); }
 async function checkDueReminders() {
   const now = Date.now();
@@ -1192,12 +1202,12 @@ async function init() {
   if (savedResponses.length || !legacyResponses.length) { try { localStorage.removeItem('approved-response-library'); } catch {} }
   else if (state.vaultCanWrite) void persistResponses().then((saved) => { if (saved) { try { localStorage.removeItem('approved-response-library'); } catch {} } });
   window.panelApi.onExtensionLoadError((payload) => showToast(`A extensão “${payload.name}” não carregou nesta sessão.`, 'warn'));
-  window.panelApi.onSessionMetrics((payload) => { if (payload?.accountId) { state.messageStats[payload.accountId] = payload.messageStats || {}; if (['overview','accounts','health'].includes(state.page)) render(); } });
+  window.panelApi.onSessionMetrics((payload) => { if (payload?.accountId) { state.messageStats[payload.accountId] = payload.messageStats || {}; if (['overview','accounts','health'].includes(state.page)) scheduleRender(150); } });
   window.panelApi.onSessionStatus((payload) => {
     const previousState = state.sessionStatuses[payload.accountId]?.state;
     state.sessionStatuses[payload.accountId] = payload;
     renderSessionNav();
-    if (previousState !== payload.state && ['accounts', 'overview'].includes(state.page)) render();
+    if (previousState !== payload.state && ['accounts', 'overview'].includes(state.page)) scheduleRender(150);
     if (payload.alert) {
       const detail = `${accountName(payload.accountId)}: ${payload.detail}`;
       showToast(detail, payload.state === 'error' ? 'error' : 'warn');
@@ -1208,7 +1218,7 @@ async function init() {
   window.panelApi.onUnreadCount((payload) => {
     state.unreadCounts[payload.accountId] = payload.count;
     renderSessionNav();
-    if (['accounts', 'overview'].includes(state.page)) render();
+    if (['accounts', 'overview'].includes(state.page)) scheduleRender(150);
   });
   window.panelApi.onUnreadOpen((accountId) => { if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
   window.panelApi.onWhatsAppNotification((payload) => { window.productivityTools?.addWhatsAppNotification?.(payload); });
@@ -1218,8 +1228,9 @@ async function init() {
   window.panelApi.onMemoryGuard?.((payload) => showToast(`Memória acima do limite (${payload.limitMb} MB); ${payload.suspended} sessão(ões) inativa(s) foram suspensa(s).`, 'warn'));
   state.systemTheme = appStatus.systemTheme || 'light'; window.panelApi.onSystemTheme?.((theme) => { state.systemTheme = theme; if (!readUiPreference('panel-theme', '')) { state.theme = theme; applyTheme(theme, false); } });
   ['pointerdown', 'keydown', 'mousemove'].forEach(type => document.addEventListener(type, resetLockTimer, { passive: true })); resetLockTimer();
-  if (appLockStatus.configured) setTimeout(showAppLock, 0);
-  setInterval(() => { void pullGoogleChanges(); }, 30000);
+  if (appLockStatus.configured) { await window.panelApi.lock.engage?.(); setTimeout(showAppLock, 0); }
+  googlePollTimer = setInterval(() => { if (!document.hidden && !appLocked) void pullGoogleChanges(); }, 30000);
+  googlePollTimer.unref?.();
   if (state.vaultState === 'corrupt') showToast('Não consegui descriptografar o cofre; gravações bloqueadas para preservar os dados existentes.', 'error');
   else if (!state.secureStorageAvailable) showToast('Cofre cifrado indisponível: respostas, lembretes e histórico não poderão ser salvos.', 'warn');
   render();
@@ -1229,10 +1240,11 @@ async function init() {
   void window.panelApi.accounts.restoreSaved().then(async () => {
     state.unreadCounts = await window.panelApi.accounts.unread();
     renderSessionNav();
-    if (['accounts', 'overview'].includes(state.page)) render();
+    if (['accounts', 'overview'].includes(state.page)) scheduleRender(150);
   }).catch(() => showToast('Não foi possível restaurar algumas sessões em segundo plano.', 'warn'));
   void checkDueReminders();
-  setInterval(checkDueReminders, 20000);
+  reminderPollTimer = setInterval(() => { if (!document.hidden && !appLocked) void checkDueReminders(); }, 20000);
+  reminderPollTimer.unref?.();
 }
 function receiveReminderOpen(payload){
   if(!rendererReady){pendingReminderOpens.push(payload);return;}

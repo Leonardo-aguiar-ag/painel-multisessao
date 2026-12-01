@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.9",
-    "extract-zip": "^2.0.1"
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "electron": "^39.2.7",
@@ -26,7 +26,9 @@
     "appId": "br.com.localsales.painelmultisessao",
     "productName": "Painel Multi-sessão",
     "asar": true,
-    "directories": { "output": "release" },
+    "directories": {
+      "output": "release"
+    },
     "files": [
       "**/*",
       "!release{,/**/*}",
@@ -36,7 +38,10 @@
       "!apply-*.py"
     ],
     "win": {
-      "target": ["nsis", "portable"],
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "artifactName": "Painel-Multi-sessao-${version}-${arch}.${ext}",
       "signAndEditExecutable": false
     },
@@ -47,6 +52,8 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Painel Multi-sessão"
     },
-    "portable": { "artifactName": "Painel-Multi-sessao-${version}-portable.${ext}" }
+    "portable": {
+      "artifactName": "Painel-Multi-sessao-${version}-portable.${ext}"
+    }
   }
 }

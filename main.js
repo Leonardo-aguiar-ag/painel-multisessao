@@ -1,6 +1,6 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, dialog, Menu, Notification, clipboard, Tray, nativeImage, powerSaveBlocker, systemPreferences, shell, screen, nativeTheme } = require('electron');
 const { NsisUpdater } = require('electron-updater');
-const extractZip = require('extract-zip');
+const { extractZipSafe } = require('./safe-zip');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -49,6 +49,12 @@ const accountMessageStats = new Map();
 const whatsappNotificationFingerprints = new Map();
 const permissionSessions = new WeakSet();
 const browserExtensionCandidates = new Map();
+const browserExtensionDiscoveryCache = new Map();
+let accountsCache = null;
+let accountsWriteTimer = null;
+let accountsWritePending = null;
+let accountsWritePromise = Promise.resolve();
+let vaultWritePromise = Promise.resolve();
 let activeAccountId = null;
 let activeAccountIds = [];
 let activePopupAccountId = null;
@@ -236,14 +242,28 @@ function getUpdater() {
   return { ok: true, updater };
 }
 function readAccounts() {
-  try { return JSON.parse(fs.readFileSync(dataPath('accounts.json'), 'utf8')); }
-  catch { return []; }
+  if (accountsCache) return accountsCache;
+  try { accountsCache = JSON.parse(fs.readFileSync(dataPath('accounts.json'), 'utf8')); }
+  catch { accountsCache = []; }
+  return accountsCache;
+}
+function flushAccountsWrites() {
+  if (!accountsWritePending) return accountsWritePromise;
+  const snapshot = accountsWritePending; accountsWritePending = null;
+  accountsWritePromise = accountsWritePromise.then(async () => {
+    await fs.promises.mkdir(app.getPath('userData'), { recursive: true });
+    const target = dataPath('accounts.json'), tmp = `${target}.tmp`;
+    await fs.promises.writeFile(tmp, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
+    await fs.promises.rename(tmp, target);
+  }).catch(() => {});
+  return accountsWritePromise;
 }
 function writeAccounts(accounts) {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  const tmp = dataPath('accounts.json.tmp');
-  fs.writeFileSync(tmp, JSON.stringify(accounts, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, dataPath('accounts.json'));
+  accountsCache = Array.isArray(accounts) ? accounts : [];
+  accountsWritePending = accountsCache;
+  clearTimeout(accountsWriteTimer);
+  accountsWriteTimer = setTimeout(() => { accountsWriteTimer = null; void flushAccountsWrites(); }, 120);
+  return true;
 }
 function getSessionStatus(accountId) {
   return sessionStatuses.get(accountId) || { accountId, state: 'idle', detail: 'Sessão ainda não aberta', updatedAt: null, alert: false };
@@ -392,7 +412,11 @@ async function inspectWhatsAppStatus(accountId, view) {
 }
 function startSessionStatusPolling(accountId, view) {
   if (sessionStatusPollers.has(accountId)) clearInterval(sessionStatusPollers.get(accountId));
-  const timer = setInterval(() => inspectWhatsAppStatus(accountId, view), 7000);
+  const timer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+    if (!workspaceVisible && activeAccountId !== accountId && !activeAccountIds.includes(accountId)) return;
+    void inspectWhatsAppStatus(accountId, view);
+  }, 7000);
   timer.unref?.();
   sessionStatusPollers.set(accountId, timer);
 }
@@ -428,24 +452,28 @@ function readVault() {
     };
   } catch (error) { vaultState = 'corrupt'; vaultFailureReason = error.message || 'vault_decryption_failed'; return null; }
 }
-function writeVault(value) {
+async function writeVault(value) {
   if (!secureStoreAvailable()) return { ok: false, reason: 'secure_storage_unavailable' };
   if (vaultState === 'uninitialized') { const existing = readVault(); if (existing) vaultMemory = existing; }
   if (vaultState === 'corrupt' || vaultState === 'unavailable') return { ok: false, reason: 'vault_locked', detail: vaultFailureReason };
   const previousIds=new Set((Array.isArray(vaultMemory.reminders)?vaultMemory.reminders:[]).map(item=>String(item.id)));
   const hasNewReminder=(Array.isArray(value.reminders)?value.reminders:[]).some(item=>!previousIds.has(String(item.id))&&!item.completed);
   try {
-    fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    const tmp = dataPath('vault.bin.tmp');
-    fs.writeFileSync(tmp, safeStorage.encryptString(JSON.stringify(value)), { mode: 0o600 });
-    fs.renameSync(tmp, dataPath('vault.bin'));
+    const encrypted = safeStorage.encryptString(JSON.stringify(value));
     vaultMemory = value;
     vaultState = 'loaded'; vaultFailureReason = '';
+    const target = dataPath('vault.bin'), tmp = `${target}.tmp`;
+    vaultWritePromise = vaultWritePromise.then(async () => {
+      await fs.promises.mkdir(app.getPath('userData'), { recursive: true });
+      await fs.promises.writeFile(tmp, encrypted, { mode: 0o600 });
+      await fs.promises.rename(tmp, target);
+    });
+    await vaultWritePromise;
     syncReminderFloater(hasNewReminder);
     return { ok: true };
   } catch (error) { return { ok: false, reason: error.message }; }
 }
-function writeVaultFromExplicitRestore(value) {
+async function writeVaultFromExplicitRestore(value) {
   if (vaultState === 'corrupt') {
     const original = dataPath('vault.bin'), archived = dataPath(`vault.bin.corrupt-${Date.now()}`);
     try { fs.renameSync(original, archived); }
@@ -902,6 +930,8 @@ async function scanExtensionRoot(source) {
 async function discoverBrowserExtensions(accountId) {
   const id = normalizeId(accountId);
   if (!readAccounts().some((account) => account.id === id)) return { ok: false, reason: 'account_not_found' };
+  const cached = browserExtensionDiscoveryCache.get(id);
+  if (cached && cached.expiresAt > Date.now()) return { ok: true, extensions: cached.extensions };
   browserExtensionCandidates.clear();
   const candidates = [];
   for (const source of await getBrowserExtensionRoots()) {
@@ -917,6 +947,7 @@ async function discoverBrowserExtensions(accountId) {
     }
     if (candidates.length >= 250) break;
   }
+  browserExtensionDiscoveryCache.set(id, { extensions: candidates, expiresAt: Date.now() + 30000 });
   return { ok: true, extensions: candidates };
 }
 async function copyExtensionFolder(source, destination, budget = { bytes: 0, files: 0 }, depth = 0) {
@@ -960,6 +991,7 @@ async function registerExtension(accountId, folder, sourceLabel = 'pasta selecio
     account.extensions = (account.extensions || []).filter((item) => item.id !== loaded.id && item.path !== found.folder);
     account.extensions.push({ id: loaded.id, name, path: found.folder, popup, permissions });
     writeAccounts(readAccounts().map((item) => item.id === id ? account : item));
+    browserExtensionDiscoveryCache.delete(id);
     const view = waViews.get(id);
     if (view && !view.webContents.isDestroyed()) await view.webContents.loadURL(WA_URL).catch(() => {});
     return { ok: true, extension: { id: loaded.id, name, popup, permissions } };
@@ -1004,8 +1036,12 @@ async function installExtension(accountId) {
     if (stat.size > 50 * 1024 * 1024) return { ok: false, reason: 'archive_too_large' };
     staging = path.join(dataPath(path.join('extensions', id)), `zip-staging-${crypto.randomUUID()}`);
     await fs.promises.mkdir(staging, { recursive: true });
-    try { await extractZip(selected, { dir: staging }); }
-    catch { await fs.promises.rm(staging, { recursive: true, force: true }); return { ok: false, reason: 'archive_invalid' }; }
+    try { await extractZipSafe(selected, staging, { maxBytes: MAX_EXTENSION_BYTES, maxFiles: MAX_EXTENSION_FILES }); }
+    catch (error) {
+      await fs.promises.rm(staging, { recursive: true, force: true });
+      const reason = String(error.message || '');
+      return { ok: false, reason: ['archive_path_invalid', 'archive_path_traversal', 'archive_symlink_not_allowed'].includes(reason) ? reason : ['extension_too_large', 'too_many_extension_files'].includes(reason) ? reason : 'archive_invalid' };
+    }
     const found = await findManifestFolder(staging);
     if (!found) { await fs.promises.rm(staging, { recursive: true, force: true }); return { ok: false, reason: 'manifest_not_found' }; }
     sourceFolder = found.folder;
@@ -1290,6 +1326,7 @@ ipcMain.handle('google:sync', (_event, item, kind, operation) => googleCalendar.
 ipcMain.handle('google:flush', () => googleCalendar.flushQueue());
 ipcMain.handle('google:pull', () => googleCalendar.pull());
 ipcMain.handle('lock:status', () => appLock.status());
+ipcMain.handle('lock:engage', () => { hideAllViews(); return { ok: true }; });
 ipcMain.handle('lock:configure', (_event, password) => appLock.configure(password));
 ipcMain.handle('lock:verify', (_event, password) => appLock.verify(password));
 ipcMain.handle('app:preferences:load', () => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() }));
@@ -1632,7 +1669,7 @@ ipcMain.handle('backup:restore', async (_event, passphrase) => {
     }
     if (merged.length > 8) return { ok: false, reason: 'account_limit_conflict' };
     const current = vaultMemory;
-    const savedVault = writeVaultFromExplicitRestore({
+    const savedVault = await writeVaultFromExplicitRestore({
       ...current, contacts: Array.isArray(current.contacts) ? current.contacts : [], campaigns: Array.isArray(current.campaigns) ? current.campaigns : [],
       webhookUrl: typeof current.webhookUrl === 'string' ? current.webhookUrl : '', responses, reminders, activity, leads, notes, agenda, notifications, diagnostics
     });
@@ -1676,6 +1713,7 @@ app.whenReady().then(() => {
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !appPreferences.closeToTray) app.quit(); });
 app.on('before-quit', () => {
+  void flushAccountsWrites();
   forceQuit = true;
   if(reminderFloaterWindow&&!reminderFloaterWindow.isDestroyed()){disposingReminderFloater=true;reminderFloaterWindow.destroy();reminderFloaterWindow=null;}
   if (powerSaveBlockerId !== null) { try { powerSaveBlocker.stop(powerSaveBlockerId); } catch {} powerSaveBlockerId = null; }

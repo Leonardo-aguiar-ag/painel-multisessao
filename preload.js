@@ -58,7 +58,7 @@ contextBridge.exposeInMainWorld('panelApi', {
     export: (value, passphrase) => ipcRenderer.invoke('backup:export', value, passphrase),
     restore: (passphrase) => ipcRenderer.invoke('backup:restore', passphrase)
   },
-  lock: { status: () => ipcRenderer.invoke('lock:status'), configure: (password) => ipcRenderer.invoke('lock:configure', password), verify: (password) => ipcRenderer.invoke('lock:verify', password) },
+  lock: { engage: () => ipcRenderer.invoke('lock:engage'), status: () => ipcRenderer.invoke('lock:status'), configure: (password) => ipcRenderer.invoke('lock:configure', password), verify: (password) => ipcRenderer.invoke('lock:verify', password) },
   reminders: { notify: (id) => ipcRenderer.invoke('reminders:notify', id), show: () => ipcRenderer.invoke('reminders:show') },
   google: { status: () => ipcRenderer.invoke('google:status'), configure: (id, secret) => ipcRenderer.invoke('google:configure', id, secret), connect: () => ipcRenderer.invoke('google:connect'), calendars: () => ipcRenderer.invoke('google:calendars'), selectCalendar: (id, name) => ipcRenderer.invoke('google:select-calendar', id, name), disconnect: () => ipcRenderer.invoke('google:disconnect'), sync: (item, kind, operation) => ipcRenderer.invoke('google:sync', item, kind, operation), flush: () => ipcRenderer.invoke('google:flush'), pull: () => ipcRenderer.invoke('google:pull') },
   tools: {
