@@ -91,7 +91,7 @@ function readAppPreferences() {
       preventSleep: Boolean(value.preventSleep),
       autoSuspendInactive: Object.hasOwn(value, 'autoSuspendInactive') ? Boolean(value.autoSuspendInactive) : true,
       autoSuspendAfterMinutes: Number.isFinite(Number(value.autoSuspendAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.autoSuspendAfterMinutes)))) : 10,
-      memoryLimitMb: Number.isFinite(Number(value.memoryLimitMb)) && Number(value.memoryLimitMb) > 0 ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 1536,
+      memoryLimitMb: Object.hasOwn(value, 'memoryLimitMb') && Number.isFinite(Number(value.memoryLimitMb)) ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 1536,
       lockAfterMinutes: Number.isFinite(Number(value.lockAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.lockAfterMinutes)))) : 0,
       restoreSessionsOnLaunch: Object.hasOwn(value, 'restoreSessionsOnLaunch') ? value.restoreSessionsOnLaunch !== false : false,
       updateFeed: typeof value.updateFeed === 'string' && value.updateFeed.startsWith('https://') ? value.updateFeed.slice(0, 500) : ''
