@@ -6,7 +6,7 @@ on:
       tag:
         description: 'Tag da release para gerar os instaladores'
         required: true
-        default: 'v0.20.0'
+        default: 'v0.21.0'
   push:
     tags:
       - 'v*'
@@ -46,4 +46,5 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes --repo "$GITHUB_REPOSITORY"
           gh release upload "$RELEASE_TAG" release/*.exe --repo "$GITHUB_REPOSITORY" --clobber

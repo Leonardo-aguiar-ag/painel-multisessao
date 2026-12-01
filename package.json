@@ -1,13 +1,13 @@
 {
   "name": "painel-multisessao-wa",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "Painel desktop local para múltiplas sessões WhatsApp, produtividade e integração Google Agenda.",
-  "main": "main.js",
+  "main": "src/main.js",
   "author": "Local Sales Tool",
   "license": "UNLICENSED",
   "scripts": {
     "start": "electron .",
-    "check": "node --check main.js && node --check preload.js && node --check renderer.js && node --check productivity.js && node --check google-calendar.js && node --check backup-worker.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/renderer.js && node --check src/productivity.js && node --check src/google-calendar.js && node --check src/backup-worker.js",
     "test": "node --test",
     "pack": "electron-builder --dir",
     "dist:win": "electron-builder --win nsis portable",
@@ -30,7 +30,7 @@
       "output": "release"
     },
     "files": [
-      "**/*",
+      "src/**/*",
       "!release{,/**/*}",
       "!*.rar",
       "!*.zip",

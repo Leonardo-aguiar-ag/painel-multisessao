@@ -4,7 +4,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 function callWorker(operation, payload) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, '..', 'backup-worker.js'));
+    const worker = new Worker(path.join(__dirname, '..', 'src', 'backup-worker.js'));
     worker.once('error', reject);
     worker.once('message', (message) => { worker.terminate(); message.ok ? resolve(message.value) : reject(new Error(message.error)); });
     worker.postMessage({ operation, ...payload });

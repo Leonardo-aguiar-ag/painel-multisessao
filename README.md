@@ -1,6 +1,6 @@
 # Painel Multi-sessão — código-fonte reconstruído e unificado
 
-Esta pasta é a base-fonte reconstruída a partir dos dois `app.asar` enviados. A comparação dos dois arquivos mostrou os mesmos hashes em `main.js`, `renderer.js` e `productivity.js`; portanto, a base mantém o conjunto completo de funcionalidades do aplicativo original sem escolher uma versão menor em detrimento da outra.
+Este repositório contém a base-fonte reconstruída a partir dos dois `app.asar` enviados. O código da aplicação fica em `src/`, os testes em `tests/`, os workflows em `.github/workflows/` e os artefatos de release em `release/`. A comparação dos dois arquivos mostrou os mesmos hashes em `main.js`, `renderer.js` e `productivity.js`; portanto, a base mantém o conjunto completo de funcionalidades do aplicativo original sem escolher uma versão menor em detrimento da outra.
 
 ## Funcionalidades preservadas
 

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createPkceVerifier, createPkceChallenge } = require('../google-calendar');
+const { createPkceVerifier, createPkceChallenge } = require('../src/google-calendar');
 
 test('PKCE gera verifier e challenge válidos', () => {
   const verifier = createPkceVerifier();
