@@ -47,8 +47,14 @@ A versão atual implementa a primeira rodada dos sprints solicitados:
 - evita polling de sessões não visíveis e pausa sincronizações do renderer quando a janela está oculta ou bloqueada;
 - aplica debounce de 150 ms nas buscas de lembretes e Links Rápidos e reduz renderizações integrais causadas por métricas/status;
 - preserva a Inbox operacional unificada, próxima ação, presets de layout e fluxo de confirmação/permissões de extensões já existentes no produto.
+- separa sessão apenas oculta de sessão suspensa: navegar para outra tela oculta a view sem destruí-la, enquanto bloquear o painel, suspender manualmente, exceder RAM ou atingir o tempo configurado encerra a view e preserva os dados locais;
+- permite configurar suspensão automática por inatividade em **Configurações → Tray e uso de memória**, com proteção para a sessão atualmente visível.
 
-O backup cifrado agora inclui um conjunto limitado de cookies da sessão WhatsApp por perfil, com restauração segura na partição isolada correspondente. Como o WhatsApp também usa IndexedDB e outros dados locais, alguns backups ainda podem exigir novo QR Code; a frase secreta deve ser guardada separadamente.
+O backup cifrado agora inclui um conjunto limitado de cookies da sessão WhatsApp por perfil, com restauração segura na partição isolada correspondente. IndexedDB completo, tokens internos, arquivos locais não exportáveis e extensões ainda não fazem parte do formato; alguns backups ainda podem exigir novo QR Code. A frase secreta deve ser guardada separadamente.
+
+## Organização e release
+
+O código de execução permanece na raiz por ser carregado diretamente pelo Electron; testes ficam em `tests/` e os binários gerados ficam em `release/`, que não é empacotada dentro do aplicativo. Antes de publicar uma versão, execute `npm run check` e `npm test`, revise `git diff --check` e gere os artefatos com `npm run dist:win`. O commit deve conter apenas código, testes, documentação e metadados da versão; binários de release são anexados à release do GitHub.
 
 ### Plano de evolução
 

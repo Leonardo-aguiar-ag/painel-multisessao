@@ -67,8 +67,10 @@ let viewLayout = { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3, gap
 let chromeLayout = { sidebarCollapsed: false, topbarCollapsed: false, workspaceToolsCollapsed: false, focusMode: false };
 let tray = null;
 let forceQuit = false;
-let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, memoryLimitMb: 0, lockAfterMinutes: 0, restoreSessionsOnLaunch: true, updateFeed: '' };
+let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, autoSuspendAfterMinutes: 0, memoryLimitMb: 0, lockAfterMinutes: 0, restoreSessionsOnLaunch: true, updateFeed: '' };
 let memoryGuardTimer = null;
+let idleGuardTimer = null;
+const sessionActivityAt = new Map();
 let powerSaveBlockerId = null;
 let updater = null;
 let updaterFeedUrl = '';
@@ -87,6 +89,7 @@ function readAppPreferences() {
       startWithWindows: Boolean(value.startWithWindows),
       preventSleep: Boolean(value.preventSleep),
       autoSuspendInactive: Boolean(value.autoSuspendInactive),
+      autoSuspendAfterMinutes: Number.isFinite(Number(value.autoSuspendAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.autoSuspendAfterMinutes)))) : 0,
       memoryLimitMb: Number.isFinite(Number(value.memoryLimitMb)) ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 0,
       lockAfterMinutes: Number.isFinite(Number(value.lockAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.lockAfterMinutes)))) : 0,
       restoreSessionsOnLaunch: value.restoreSessionsOnLaunch !== false,
@@ -107,6 +110,27 @@ function writeAppPreferences() {
 function applyPowerPreference() {
   if (appPreferences.preventSleep && powerSaveBlockerId === null) powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
   else if (!appPreferences.preventSleep && powerSaveBlockerId !== null) { powerSaveBlocker.stop(powerSaveBlockerId); powerSaveBlockerId = null; }
+}
+function touchSessionActivity(accountId) {
+  const id = normalizeId(accountId);
+  if (id) sessionActivityAt.set(id, Date.now());
+}
+function startIdleGuard() {
+  if (idleGuardTimer) clearInterval(idleGuardTimer);
+  idleGuardTimer = setInterval(() => {
+    const minutes = Number(appPreferences.autoSuspendAfterMinutes) || 0;
+    if (!appPreferences.autoSuspendInactive || minutes <= 0) return;
+    const threshold = minutes * 60 * 1000;
+    const protectedIds = new Set([activeAccountId, ...activeAccountIds].filter(Boolean));
+    for (const id of [...waViews.keys()]) {
+      if (protectedIds.has(id)) continue;
+      const lastActivity = sessionActivityAt.get(id) || Date.now();
+      if (Date.now() - lastActivity < threshold) continue;
+      const result = suspendWhatsAppView(id);
+      if (result?.ok && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('session-idle-suspended', { accountId: id, idleMinutes: minutes });
+    }
+  }, 15000);
+  idleGuardTimer.unref?.();
 }
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -209,6 +233,7 @@ function updatePreferences(patch) {
     if (process.platform === 'win32' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: appPreferences.startWithWindows, path: process.execPath });
   }
   for (const key of ['closeToTray', 'preventSleep', 'autoSuspendInactive', 'restoreSessionsOnLaunch']) if (Object.hasOwn(patch, key)) appPreferences[key] = Boolean(patch[key]);
+  if (Object.hasOwn(patch, 'autoSuspendAfterMinutes')) { const minutes = Number(patch.autoSuspendAfterMinutes); if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return { ok: false, reason: 'invalid_idle_suspend_timeout' }; appPreferences.autoSuspendAfterMinutes = Math.round(minutes); }
   if (Object.hasOwn(patch, 'lockAfterMinutes')) { const minutes = Number(patch.lockAfterMinutes); if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return { ok: false, reason: 'invalid_lock_timeout' }; appPreferences.lockAfterMinutes = Math.round(minutes); }
   if (Object.hasOwn(patch, 'memoryLimitMb')) { const limit = Number(patch.memoryLimitMb); if (!Number.isFinite(limit) || limit < 0 || limit > 32768) return { ok: false, reason: 'invalid_memory_limit' }; appPreferences.memoryLimitMb = Math.round(limit); }
   if (Object.hasOwn(patch, 'updateFeed')) {
@@ -621,8 +646,8 @@ function closeCallWindows(accountId) {
   }
   callWindows.delete(accountId);
 }
-function hideAllViews() {
-  for (const id of [...waViews.keys()]) suspendWhatsAppView(id);
+function hideAllViews({ suspend = false } = {}) {
+  if (suspend) for (const id of [...waViews.keys()]) suspendWhatsAppView(id);
   activeAccountId = null;
   activeAccountIds = [];
   activePopupAccountId = null;
@@ -644,6 +669,7 @@ function suspendWhatsAppView(accountId) {
   try { mainWindow?.contentView.removeChildView(view); } catch {}
   try { if (!view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
   waViews.delete(id);
+  sessionActivityAt.delete(id);
   if (activeAccountId === id) { activeAccountId = null; workspaceVisible = false; }
   publishSessionStatus(id, 'suspended', 'Sessão suspensa; os cookies e dados locais permanecem salvos');
   updateViewBounds();
@@ -747,6 +773,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
   activePopupAccountId = null;
   const account = readAccounts().find((item) => item.id === id);
   if (!account || !mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: 'account_not_found' };
+  touchSessionActivity(id);
   if (display && appPreferences.autoSuspendInactive && !activeAccountIds.includes(id)) for (const otherId of [...waViews.keys()]) if (otherId !== id) suspendWhatsAppView(otherId);
   await loadSavedExtensions(id);
   let view = waViews.get(id);
@@ -797,9 +824,11 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     view.webContents.on('did-start-loading', () => publishSessionStatus(id, 'loading', 'Carregando WhatsApp Web…'));
     view.webContents.on('did-finish-load', () => { sessionRecoveryAttempts.delete(id); void inspectWhatsAppStatus(id, view); });
     view.webContents.on('page-title-updated', (_event, title) => {
+      touchSessionActivity(id);
       const count = parseTitleUnread(title);
       if (count !== null) updateUnreadCount(id, count);
     });
+    view.webContents.on('before-input-event', () => touchSessionActivity(id));
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
       publishSessionStatus(id, 'error', `${errorDescription || 'Falha de rede'} (${errorCode})`, true);
@@ -1383,7 +1412,7 @@ ipcMain.handle('google:sync', (_event, item, kind, operation) => googleCalendar.
 ipcMain.handle('google:flush', () => googleCalendar.flushQueue());
 ipcMain.handle('google:pull', () => googleCalendar.pull());
 ipcMain.handle('lock:status', () => appLock.status());
-ipcMain.handle('lock:engage', () => { mainProcessLocked = true; hideAllViews(); return { ok: true }; });
+ipcMain.handle('lock:engage', () => { mainProcessLocked = true; hideAllViews({ suspend: true }); return { ok: true }; });
 ipcMain.handle('lock:configure', (_event, password) => appLock.configure(password));
 ipcMain.handle('lock:verify', (_event, password) => { const result = appLock.verify(password); if (result.ok) mainProcessLocked = false; return result; });
 ipcMain.handle('app:preferences:load', () => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() }));
@@ -1720,7 +1749,7 @@ ipcMain.handle('backup:restore', async (_event, passphrase) => {
     const answer = await dialog.showMessageBox(mainWindow, {
       type: 'warning', title: 'Restaurar backup',
       message: `O backup contém ${importedAccounts.length} perfil(is), ${leads.length} lead(s), ${responses.length} resposta(s), ${reminders.length} lembrete(s) e ${notes.length} anotação(ões).`,
-      detail: 'A restauração mescla perfis pelo identificador e substitui leads, anotações, respostas, lembretes e histórico. Cookies/sessões do WhatsApp e arquivos de extensões não fazem parte do backup. Se o cofre atual estiver ilegível, o arquivo original será arquivado antes da recuperação.',
+      detail: 'A restauração mescla perfis pelo identificador e substitui leads, anotações, respostas, lembretes e histórico. Um conjunto limitado de cookies WhatsApp é restaurado; IndexedDB completo, tokens internos e arquivos de extensões ainda não fazem parte do backup e podem exigir novo QR Code. Se o cofre atual estiver ilegível, o arquivo original será arquivado antes da recuperação.',
       buttons: ['Cancelar', 'Restaurar'], defaultId: 0, cancelId: 0
     });
     if (answer.response !== 1) return { ok: false, reason: 'cancelled' };
@@ -1772,6 +1801,7 @@ app.whenReady().then(() => {
   createMainWindow();
   nativeTheme.on('updated', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('system-theme', nativeTheme.shouldUseDarkColors ? 'dark' : 'light'); });
   startMemoryGuard();
+  startIdleGuard();
   ensureTray();
   syncReminderFloater();
   app.on('activate', () => { if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(); else showMainWindow(); });
@@ -1784,5 +1814,6 @@ app.on('before-quit', () => {
   if (powerSaveBlockerId !== null) { try { powerSaveBlocker.stop(powerSaveBlockerId); } catch {} powerSaveBlockerId = null; }
   for (const record of sessionRecoveryAttempts.values()) if (record?.timer) clearTimeout(record.timer);
   if (memoryGuardTimer) { clearInterval(memoryGuardTimer); memoryGuardTimer = null; }
+  if (idleGuardTimer) { clearInterval(idleGuardTimer); idleGuardTimer = null; }
   for (const timer of sessionStatusPollers.values()) clearInterval(timer);
 });
