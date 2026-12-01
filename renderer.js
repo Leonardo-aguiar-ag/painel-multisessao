@@ -27,6 +27,7 @@ let appLocked = false;
 let lockIdleTimer = null;
 let pendingReminderOpens = [];
 let reminderView = 'list';
+let onboardingDismissed = false;
 let reminderCalendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1, 12);
 let reminderSelectedDate = window.taskViews.dateKey(new Date());
 let reminderFilters = { status: 'pending', sort: 'due', search: '' };
@@ -252,6 +253,20 @@ function accountCard(account) {
     <div class="account-foot"><span>${extensions.length} extensão(ões) · recebidas: ${messageStats.received || 0} · enviadas: ${messageStats.sent || 0}</span><button class="btn btn-danger btn-small" data-action="remove-account" data-id="${esc(account.id)}">Remover</button></div>
   </article>`;
 }
+function nextBestAction() {
+  const overdue = unifiedItems().find((item) => !item.completed && !item.paused && Date.parse(item.at) <= Date.now());
+  if (overdue) return { title: 'Trate o próximo item atrasado', detail: `${overdue.title}${overdue.accountId ? ` · ${accountName(overdue.accountId)}` : ''}`, action: 'go-reminders', label: 'Abrir lembretes' };
+  const failed = state.accounts.find((account) => ['error', 'loading'].includes(state.sessionStatuses[account.id]?.state));
+  if (failed) return { title: 'Verifique uma sessão com alerta', detail: failed.label, action: 'recover-session', id: failed.id, label: 'Recuperar sessão' };
+  const disconnected = state.accounts.find((account) => !['connected', 'ready'].includes(state.sessionStatuses[account.id]?.state));
+  if (disconnected) return { title: 'Conecte um perfil WhatsApp', detail: disconnected.label, action: 'open-account', id: disconnected.id, label: 'Abrir sessão' };
+  if (!state.accounts.length) return { title: 'Configure sua operação', detail: 'Adicione o primeiro perfil WhatsApp para começar.', action: 'add-account', label: 'Adicionar perfil' };
+  return { title: 'Planeje o próximo contato', detail: 'Mantenha retornos e compromissos registrados na Inbox operacional.', action: 'add-reminder', label: 'Criar lembrete' };
+}
+function renderOnboarding() {
+  if (onboardingDismissed || state.accounts.length) return '';
+  return `<section class="card onboarding-card"><div class="eyebrow">PRIMEIROS PASSOS</div><h2>Configure seu painel em três etapas</h2><p>Adicione um perfil, conecte o QR Code e crie seu primeiro retorno comercial. Tudo permanece neste computador.</p><div class="onboarding-steps"><span><b>1</b> Adicionar perfil</span><span><b>2</b> Parear WhatsApp</span><span><b>3</b> Criar próxima ação</span></div><div class="toolbar"><button class="btn btn-primary btn-small" data-action="add-account">Começar onboarding</button><button class="btn btn-small" data-action="dismiss-onboarding">Agora não</button></div></section>`;
+}
 function renderOverview() {
   const extensionCount = state.accounts.reduce((sum, account) => sum + (account.extensions?.length || 0), 0);
   const totals = Object.values(state.messageStats).reduce((a, v) => ({ received: a.received + (v.received || 0), sent: a.sent + (v.sent || 0) }), { received: 0, sent: 0 });
@@ -262,7 +277,11 @@ function renderOverview() {
     ['memory', `<div class="card metric"><div class="metric-label">Memória da aplicação</div><div class="metric-value">${state.memory?.totalMb ? `${state.memory.totalMb} MB` : '—'}</div><div class="metric-foot">Use Saúde das sessões para medir</div></div>`],
     ['extensions', `<div class="card metric"><div class="metric-label">Extensões carregadas</div><div class="metric-value">${extensionCount}</div><div class="metric-foot">Instaladas por sessão</div></div>`],
   ].filter(([id]) => !state.dashboardHidden.includes(id)).map(([, html]) => html).join('');
+  const action = nextBestAction();
+  const actionButton = action.action === 'recover-session' || action.action === 'open-account' ? `<button class="btn btn-primary btn-small" data-action="${action.action}" data-id="${esc(action.id)}">${action.label}</button>` : `<button class="btn btn-primary btn-small" data-action="${action.action}">${action.label}</button>`;
   return `${heading('RESUMO OPERACIONAL', 'Visão geral', 'Gerencie vários perfis WhatsApp e suas extensões em uma única janela.', `<button class="btn btn-small" data-action="customize-dashboard">Personalizar painel</button><button class="btn btn-primary" data-page="accounts">Ver números</button>`)}
+    ${renderOnboarding()}
+    <section class="card next-action-card"><div><div class="eyebrow">PRÓXIMA MELHOR AÇÃO</div><h2>${esc(action.title)}</h2><p>${esc(action.detail)}</p></div>${actionButton}</section>
     ${notice('Sessões separadas por perfil', 'O painel identifica carregamento, QR visível, lista de conversas, sessões suspensas e falhas. As métricas de mensagens são atualizadas a partir das mensagens carregadas no WhatsApp Web.', 'info')}
     <div class="grid metric-grid">${widgets}</div>
     <div class="grid split-grid"><section class="card section-card"><div class="section-title"><div><h2>Números WhatsApp</h2><p>Abra uma sessão para conectar por QR.</p></div><button class="btn btn-small" data-page="accounts">Ver todos</button></div>${state.accounts.length ? `<div class="account-list">${state.accounts.slice(0, 2).map(accountCard).join('')}</div>` : `<div class="empty-state"><div class="empty-mark">◉</div><strong>Adicione o primeiro perfil</strong><p>As sessões de cada conta ficam isoladas dentro do aplicativo.</p><button class="btn btn-primary btn-small" data-action="add-account">＋ Adicionar perfil</button></div>`}</section>`;
@@ -750,6 +769,8 @@ document.addEventListener('click', async (event) => {
   }
   if (action === 'danger-confirm') { const resolve = pendingConfirmation; pendingConfirmation = null; closeDialog(); resolve?.(true); return; }
   if (action === 'close-dialog') { closeDialog(); return; }
+  if (action === 'dismiss-onboarding') { onboardingDismissed = true; try { localStorage.setItem('onboarding-dismissed', 'true'); } catch {} render(); return; }
+  if (action === 'go-reminders') { go('reminders'); return; }
   if (action === 'customize-dashboard') { const ids = [['profiles','Perfis'],['received','Recebidas'],['sent','Enviadas'],['memory','Memória'],['extensions','Extensões'],['activity','Atividade']]; openDialog(`<h2>Personalizar dashboard</h2><p>Escolha quais indicadores aparecem na Visão geral.</p>${ids.map(([id,label]) => `<label class="checkbox-line"><input type="checkbox" data-dashboard-widget="${id}" ${!state.dashboardHidden.includes(id) ? 'checked' : ''}> ${label}</label>`).join('')}<div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-dashboard">Salvar painel</button></div>`); return; }
   if (action === 'save-dashboard') { state.dashboardHidden = [...document.querySelectorAll('[data-dashboard-widget]:not(:checked)')].map((el) => el.dataset.dashboardWidget); try { localStorage.setItem('dashboard-hidden', JSON.stringify(state.dashboardHidden)); } catch {} closeDialog(); render(); showToast('Dashboard personalizado.'); return; }
   if (action === 'toggle-theme') { applyTheme(state.theme === 'dark' ? 'light' : 'dark'); return; }
@@ -1176,6 +1197,7 @@ async function init() {
   state.sidebarCollapsed = false;
   state.topbarCollapsed = false;
   try { state.dashboardHidden = JSON.parse(localStorage.getItem('dashboard-hidden') || '[]'); } catch { state.dashboardHidden = []; }
+  try { onboardingDismissed = localStorage.getItem('onboarding-dismissed') === 'true'; } catch {}
   state.quickLinks = loadQuickLinks();
   state.quickLinkGroups = loadQuickLinkGroups();
   applyTheme(state.theme, Boolean(readUiPreference('panel-theme', ''))); applyShellLayout();

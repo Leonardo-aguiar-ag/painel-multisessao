@@ -48,11 +48,11 @@ A versão atual implementa a primeira rodada dos sprints solicitados:
 - aplica debounce de 150 ms nas buscas de lembretes e Links Rápidos e reduz renderizações integrais causadas por métricas/status;
 - preserva a Inbox operacional unificada, próxima ação, presets de layout e fluxo de confirmação/permissões de extensões já existentes no produto.
 
-O backup continua deliberadamente sem cookies/tokens de sessão do WhatsApp: transportar credenciais de sessão em um JSON, mesmo cifrado, aumentaria o risco de exposição e não é portável entre sistemas. A restauração recria os perfis e exige novo login no WhatsApp Web.
+O backup cifrado agora inclui um conjunto limitado de cookies da sessão WhatsApp por perfil, com restauração segura na partição isolada correspondente. Como o WhatsApp também usa IndexedDB e outros dados locais, alguns backups ainda podem exigir novo QR Code; a frase secreta deve ser guardada separadamente.
 
 ### Plano de evolução
 
-- **Sprint 1 — segurança e confiabilidade:** concluído nesta rodada para ZIP, persistência serializada, cofre e recuperação de sessões.
-- **Sprint 2 — desempenho:** concluído nesta rodada para cache, debounce, polling condicional e sessões ocultas.
-- **Sprint 3 — experiência do usuário:** base existente de Inbox unificada, próxima ação, onboarding guiado e presets de layout; melhorias incrementais podem seguir sem alterar os dados locais.
+- **Sprint 1 — segurança e confiabilidade:** concluído para ZIP, persistência serializada, cofre, bloqueio de IPC e recuperação de sessões com fila.
+- **Sprint 2 — desempenho:** concluído para cache, debounce, polling condicional, sessões ocultas suspensas e worker para backups/importações.
+- **Sprint 3 — experiência do usuário:** Inbox unificada, próxima melhor ação, onboarding inicial e presets de layout disponíveis.
 - **Sprint 4 — evolução comercial:** estrutura de leads, respostas, agenda, métricas e extensões preservada para evoluir planos, permissões e indicadores comerciais.

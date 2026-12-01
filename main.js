@@ -7,6 +7,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { execFileSync } = require('node:child_process');
+const { Worker } = require('node:worker_threads');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -55,6 +56,9 @@ let accountsWriteTimer = null;
 let accountsWritePending = null;
 let accountsWritePromise = Promise.resolve();
 let vaultWritePromise = Promise.resolve();
+const sessionRecoveryQueue = [];
+let sessionRecoveryRunning = false;
+let mainProcessLocked = false;
 let activeAccountId = null;
 let activeAccountIds = [];
 let activePopupAccountId = null;
@@ -265,6 +269,31 @@ function writeAccounts(accounts) {
   accountsWriteTimer = setTimeout(() => { accountsWriteTimer = null; void flushAccountsWrites(); }, 120);
   return true;
 }
+
+function blockedWhileLocked() { return mainProcessLocked ? { ok: false, reason: 'app_locked' } : null; }
+
+function runBackupWorker(operation, payload) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'backup-worker.js'));
+    const finish = (error, value) => { worker.terminate().catch(() => {}); error ? reject(error) : resolve(value); };
+    worker.once('error', (error) => finish(error));
+    worker.once('message', (message) => message?.ok ? finish(null, message.value) : finish(new Error(message?.error || 'backup_worker_failed')));
+    worker.postMessage({ operation, ...payload });
+  });
+}
+async function drainSessionRecoveryQueue() {
+  if (sessionRecoveryRunning) return;
+  sessionRecoveryRunning = true;
+  while (sessionRecoveryQueue.length) {
+    const task = sessionRecoveryQueue.shift();
+    try { task.resolve(await task.run()); } catch (error) { task.reject(error); }
+  }
+  sessionRecoveryRunning = false;
+}
+function enqueueSessionRecovery(run) {
+  return new Promise((resolve, reject) => { sessionRecoveryQueue.push({ run, resolve, reject }); void drainSessionRecoveryQueue(); });
+}
+
 function getSessionStatus(accountId) {
   return sessionStatuses.get(accountId) || { accountId, state: 'idle', detail: 'Sessão ainda não aberta', updatedAt: null, alert: false };
 }
@@ -593,6 +622,7 @@ function closeCallWindows(accountId) {
   callWindows.delete(accountId);
 }
 function hideAllViews() {
+  for (const id of [...waViews.keys()]) suspendWhatsAppView(id);
   activeAccountId = null;
   activeAccountIds = [];
   activePopupAccountId = null;
@@ -629,17 +659,20 @@ function scheduleSessionRecovery(accountId) {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wa-session-error', { accountId, exhausted: true });
     return;
   }
-  const timer = setTimeout(async () => {
+  const timer = setTimeout(() => {
     if (removingAccountIds.has(accountId) || !readAccounts().some((item) => item.id === accountId)) { sessionRecoveryAttempts.delete(accountId); return; }
     sessionRecoveryAttempts.set(accountId, { attempts, timer: null });
-    const view = waViews.get(accountId);
-    try {
-      if (view && !view.webContents.isDestroyed()) await view.webContents.loadURL(WA_URL);
-      else {
-        if (view) { try { mainWindow?.contentView.removeChildView(view); } catch {} waViews.delete(accountId); }
-        await openWhatsAppView(accountId, WA_URL);
-      }
-    } catch (error) { publishSessionStatus(accountId, 'error', `Falha na recuperação automática: ${error.message}`, true); scheduleSessionRecovery(accountId); }
+    void enqueueSessionRecovery(async () => {
+      const view = waViews.get(accountId);
+      try {
+        if (view && !view.webContents.isDestroyed()) await view.webContents.loadURL(WA_URL);
+        else {
+          if (view) { try { mainWindow?.contentView.removeChildView(view); } catch {} waViews.delete(accountId); }
+          await openWhatsAppView(accountId, WA_URL);
+        }
+        return { ok: true };
+      } catch (error) { publishSessionStatus(accountId, 'error', `Falha na recuperação automática: ${error.message}`, true); scheduleSessionRecovery(accountId); return { ok: false, reason: 'recovery_failed' }; }
+    });
   }, Math.min(1500 * attempts, 7500));
   timer.unref?.();
   sessionRecoveryAttempts.set(accountId, { attempts, timer });
@@ -1215,6 +1248,30 @@ function cleanBackupNotes(input) {
     updatedAt: String(item.updatedAt || new Date().toISOString()).slice(0, 40)
   })).filter((item) => item.title);
 }
+async function exportWhatsAppSessionCookies() {
+  const output = [];
+  for (const account of readAccounts()) {
+    try {
+      const cookies = await getAccountSession(account.id).cookies.get({ url: WA_URL });
+      output.push({ accountId: account.id, cookies: cookies.slice(0, 80).map((cookie) => ({ name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path, secure: cookie.secure, httpOnly: cookie.httpOnly, expirationDate: cookie.expirationDate, sameSite: cookie.sameSite })) });
+    } catch { output.push({ accountId: account.id, cookies: [] }); }
+  }
+  return output;
+}
+async function restoreWhatsAppSessionCookies(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const group of entries.slice(0, 8)) {
+    const account = readAccounts().find((item) => item.id === group.accountId);
+    if (!account || !Array.isArray(group.cookies)) continue;
+    const accountSession = getAccountSession(account.id);
+    for (const cookie of group.cookies.slice(0, 80)) {
+      if (!cookie?.name || typeof cookie.value !== 'string' || !cookie.domain) continue;
+      const domain = String(cookie.domain).replace(/^\./, '');
+      await accountSession.cookies.set({ url: `https://${domain}${cookie.path || '/'}`, name: String(cookie.name).slice(0, 180), value: cookie.value.slice(0, 4096), domain: cookie.domain, path: cookie.path || '/', secure: cookie.secure !== false, httpOnly: Boolean(cookie.httpOnly), expirationDate: Number.isFinite(cookie.expirationDate) ? cookie.expirationDate : undefined, sameSite: ['unspecified', 'no_restriction', 'lax', 'strict'].includes(cookie.sameSite) ? cookie.sameSite : 'lax' }).catch(() => {});
+    }
+  }
+}
+
 function deriveBackupKey(passphrase, salt) {
   return new Promise((resolve, reject) => crypto.scrypt(passphrase, salt, 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, key) => error ? reject(error) : resolve(key)));
 }
@@ -1326,9 +1383,9 @@ ipcMain.handle('google:sync', (_event, item, kind, operation) => googleCalendar.
 ipcMain.handle('google:flush', () => googleCalendar.flushQueue());
 ipcMain.handle('google:pull', () => googleCalendar.pull());
 ipcMain.handle('lock:status', () => appLock.status());
-ipcMain.handle('lock:engage', () => { hideAllViews(); return { ok: true }; });
+ipcMain.handle('lock:engage', () => { mainProcessLocked = true; hideAllViews(); return { ok: true }; });
 ipcMain.handle('lock:configure', (_event, password) => appLock.configure(password));
-ipcMain.handle('lock:verify', (_event, password) => appLock.verify(password));
+ipcMain.handle('lock:verify', (_event, password) => { const result = appLock.verify(password); if (result.ok) mainProcessLocked = false; return result; });
 ipcMain.handle('app:preferences:load', () => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() }));
 ipcMain.handle('app:preferences:update', (_event, patch) => updatePreferences(patch && typeof patch === 'object' ? patch : {}));
 ipcMain.handle('media:system-status', () => getSystemMediaAccessStatus());
@@ -1352,15 +1409,16 @@ ipcMain.handle('accounts:reorder', (_event, requestedOrder) => {
   refreshTrayMenu();
   return { ok: true, accounts: reordered };
 });
-ipcMain.handle('accounts:restore-saved', () => restoreSavedSessions());
+ipcMain.handle('accounts:restore-saved', () => blockedWhileLocked() || restoreSavedSessions());
 ipcMain.handle('accounts:statuses', () => Object.fromEntries(readAccounts().map((account) => [account.id, getSessionStatus(account.id)])));
 ipcMain.handle('accounts:metrics', () => Object.fromEntries(readAccounts().map((account) => [account.id, getMessageStats(account.id)])));
 ipcMain.handle('accounts:recover', async (_event, accountId) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const id = normalizeId(accountId);
   if (!readAccounts().some((item) => item.id === id)) return { ok: false, reason: 'account_not_found' };
   const prior = sessionRecoveryAttempts.get(id); if (prior?.timer) clearTimeout(prior.timer);
   sessionRecoveryAttempts.delete(id); publishSessionStatus(id, 'loading', 'Recuperação guiada iniciada');
-  try { const result = await openWhatsAppView(id, WA_URL); return { ok: Boolean(result?.ok !== false), status: getSessionStatus(id) }; }
+  try { const result = await enqueueSessionRecovery(() => openWhatsAppView(id, WA_URL)); return { ok: Boolean(result?.ok !== false), status: getSessionStatus(id) }; }
   catch (error) { publishSessionStatus(id, 'error', `Falha na recuperação guiada: ${error.message}`, true); return { ok: false, reason: 'recovery_failed' }; }
 });
 ipcMain.handle('clipboard:write-text', (_event, value) => {
@@ -1369,6 +1427,7 @@ ipcMain.handle('clipboard:write-text', (_event, value) => {
   return { ok: true };
 });
 ipcMain.handle('accounts:add', (_event, label) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const cleanLabel = String(label || '').trim().slice(0, 60);
   if (!cleanLabel) return { ok: false, reason: 'label_required' };
   const accounts = readAccounts();
@@ -1379,6 +1438,7 @@ ipcMain.handle('accounts:add', (_event, label) => {
   return { ok: true, account };
 });
 ipcMain.handle('accounts:update-profile', (_event, accountId, profile = {}) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const id = normalizeId(accountId);
   const accounts = readAccounts();
   const account = accounts.find((item) => item.id === id);
@@ -1432,7 +1492,7 @@ ipcMain.handle('accounts:update-media-settings', (_event, accountId, value = {})
   }
   return { ok: true, accounts: readAccounts(), reloaded, reloadFailed };
 });
-ipcMain.handle('accounts:open', (_event, accountId) => openWhatsAppView(accountId));
+ipcMain.handle('accounts:open', (_event, accountId) => blockedWhileLocked() || openWhatsAppView(accountId));
 ipcMain.handle('accounts:open-phone', (_event, accountId, phone) => openConversationByPhone(accountId, phone));
 ipcMain.handle('accounts:suspend', (_event, accountId) => suspendWhatsAppView(accountId));
 ipcMain.handle('accounts:hide-all', () => hideAllViews());
@@ -1501,13 +1561,13 @@ ipcMain.handle('accounts:remove', async (_event, accountId) => {
   updateViewBounds(); updateUnreadBadge(); refreshTrayMenu();
   return { ok: true, accounts: readAccounts() };
 });
-ipcMain.handle('extensions:install', (_event, accountId) => installExtension(normalizeId(accountId)));
+ipcMain.handle('extensions:install', (_event, accountId) => blockedWhileLocked() || installExtension(normalizeId(accountId)));
 ipcMain.handle('extensions:discover', (_event, accountId) => discoverBrowserExtensions(normalizeId(accountId)));
-ipcMain.handle('extensions:import-discovered', (_event, accountId, token) => importDiscoveredExtension(normalizeId(accountId), String(token || '').slice(0, 100)));
-ipcMain.handle('extensions:open-popup', (_event, accountId, extensionId) => openExtensionPopup(normalizeId(accountId), String(extensionId || '').slice(0, 200)));
+ipcMain.handle('extensions:import-discovered', (_event, accountId, token) => blockedWhileLocked() || importDiscoveredExtension(normalizeId(accountId), String(token || '').slice(0, 100)));
+ipcMain.handle('extensions:open-popup', (_event, accountId, extensionId) => blockedWhileLocked() || openExtensionPopup(normalizeId(accountId), String(extensionId || '').slice(0, 200)));
 ipcMain.handle('extensions:close-popup', (_event, accountId) => { const id = normalizeId(accountId); closeExtensionPopup(id); activePopupAccountId = null; updateViewBounds(); return { ok: true }; });
 ipcMain.handle('extensions:close-active-popup', () => { if (activePopupAccountId) closeExtensionPopup(activePopupAccountId); activePopupAccountId = null; updateViewBounds(); return { ok: true }; });
-ipcMain.handle('extensions:remove', (_event, accountId, extensionId) => removeExtension(normalizeId(accountId), String(extensionId || '').slice(0, 200)));
+ipcMain.handle('extensions:remove', (_event, accountId, extensionId) => blockedWhileLocked() || removeExtension(normalizeId(accountId), String(extensionId || '').slice(0, 200)));
 ipcMain.handle('vault:load', () => {
   const value = readVault(); if (value) vaultMemory = value;
   return {
@@ -1526,6 +1586,7 @@ ipcMain.handle('vault:load', () => {
   };
 });
 ipcMain.handle('vault:save', (_event, value) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   if (!value || typeof value !== 'object') return { ok: false, reason: 'invalid_payload' };
   if (vaultState === 'uninitialized') { const existing = readVault(); if (existing) vaultMemory = existing; }
   if (['corrupt', 'unavailable'].includes(vaultState)) return { ok: false, reason: 'vault_locked', detail: vaultFailureReason };
@@ -1577,7 +1638,7 @@ ipcMain.handle('tools:import-bookmarks', async () => {
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, reason: 'cancelled' };
     const filePath = picked.filePaths[0], info = fs.statSync(filePath);
     if (!info.isFile() || info.size > 10 * 1024 * 1024) return { ok: false, reason: 'file_too_large' };
-    const content = fs.readFileSync(filePath, 'utf8');
+    const content = await runBackupWorker('readText', { filePath });
     return { ok: true, fileName: path.basename(filePath), content };
   } catch { return { ok: false, reason: 'read_failed' }; }
 });
@@ -1588,7 +1649,7 @@ ipcMain.handle('tools:open-text', async () => {
     const filePath = picked.filePaths[0], info = fs.statSync(filePath);
     if (path.extname(filePath).toLowerCase() !== '.txt') return { ok: false, reason: 'invalid_file_type' };
     if (!info.isFile() || info.size > 100 * 1024) return { ok: false, reason: 'text_too_large' };
-    const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    const content = (await runBackupWorker('readText', { filePath })).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
     if (content.length > 10000) return { ok: false, reason: 'text_too_large' };
     return { ok: true, title: path.basename(filePath, path.extname(filePath)).slice(0, 120), content };
   } catch { return { ok: false, reason: 'read_failed' }; }
@@ -1620,6 +1681,7 @@ ipcMain.handle('reminders:floating:action', (event, action, reminderId) => {
 ipcMain.handle('reminders:notify', (_event, reminderId) => notifyReminder(String(reminderId || '').slice(0, 80)));
 ipcMain.handle('reminders:show', () => { openReminderFloater(); return { ok: true, total: floatingReminderPayload().total }; });
 ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   if (typeof passphrase !== 'string' || passphrase.length < 12 || passphrase.length > 128) return { ok: false, reason: 'weak_passphrase' };
   try {
     const result = await dialog.showSaveDialog(mainWindow, { title: 'Exportar backup do painel', defaultPath: `painel-multisessao-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Backup JSON', extensions: ['json'] }] });
@@ -1629,23 +1691,24 @@ ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
       accounts: readAccounts().map(({ id, label, createdAt }) => ({ id, label, createdAt })),
       responses: cleanBackupResponses(payload.responses ?? vaultMemory.responses), reminders: cleanBackupReminders(payload.reminders ?? vaultMemory.reminders),
       activity: cleanBackupActivity(payload.activity ?? vaultMemory.activity), leads: cleanBackupLeads(vaultMemory.leads), notes: cleanBackupNotes(vaultMemory.notes),
-      agenda: cleanProductivityItems(payload.agenda ?? vaultMemory.agenda, 500), notifications: cleanProductivityItems(payload.notifications ?? vaultMemory.notifications, 300), diagnostics: cleanProductivityItems(payload.diagnostics ?? vaultMemory.diagnostics, 50)
+      agenda: cleanProductivityItems(payload.agenda ?? vaultMemory.agenda, 500), notifications: cleanProductivityItems(payload.notifications ?? vaultMemory.notifications, 300), diagnostics: cleanProductivityItems(payload.diagnostics ?? vaultMemory.diagnostics, 50), whatsappSessionCookies: await exportWhatsAppSessionCookies()
     };
-    const envelope = await encryptBackup(backup, passphrase);
-    fs.writeFileSync(result.filePath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
+    const envelope = await runBackupWorker('encrypt', { data: backup, passphrase });
+    await fs.promises.writeFile(result.filePath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
     return { ok: true, filePath: result.filePath };
   }
   catch (error) { return { ok: false, reason: error.message }; }
 });
 ipcMain.handle('backup:restore', async (_event, passphrase) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   if (typeof passphrase !== 'string' || passphrase.length < 12 || passphrase.length > 128) return { ok: false, reason: 'weak_passphrase' };
   try {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Selecionar backup', properties: ['openFile'], filters: [{ name: 'Backup JSON', extensions: ['json'] }] });
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, reason: 'cancelled' };
-    const info = fs.statSync(picked.filePaths[0]);
+    const info = await fs.promises.stat(picked.filePaths[0]);
     if (info.size > 5 * 1024 * 1024) return { ok: false, reason: 'backup_too_large' };
-    const envelope = JSON.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
-    const backup = await decryptBackup(envelope, passphrase);
+    const envelope = JSON.parse(await fs.promises.readFile(picked.filePaths[0], 'utf8'));
+    const backup = await runBackupWorker('decrypt', { envelope, passphrase });
     if (backup.format !== 'painel-multisessao-backup-data' || backup.version !== 1 || !Array.isArray(backup.accounts)) return { ok: false, reason: 'invalid_backup' };
     const importedAccounts = backup.accounts.slice(0, 8).filter((item) => item && /^[a-f0-9-]{36}$/i.test(String(item.id || '')) && typeof item.label === 'string' && item.label.trim()).map((item) => ({ id: item.id.toLowerCase(), label: item.label.trim().slice(0, 60), createdAt: typeof item.createdAt === 'string' ? item.createdAt.slice(0, 40) : new Date().toISOString() }));
     const responses = cleanBackupResponses(backup.responses), reminders = cleanBackupReminders(backup.reminders), activity = cleanBackupActivity(backup.activity);
@@ -1674,7 +1737,9 @@ ipcMain.handle('backup:restore', async (_event, passphrase) => {
       webhookUrl: typeof current.webhookUrl === 'string' ? current.webhookUrl : '', responses, reminders, activity, leads, notes, agenda, notifications, diagnostics
     });
     if (!savedVault.ok) return savedVault;
-    writeAccounts(merged); refreshTrayMenu();
+    writeAccounts(merged);
+    await restoreWhatsAppSessionCookies(backup.whatsappSessionCookies);
+    refreshTrayMenu();
     return { ok: true, accounts: readAccounts(), responses, reminders, activity, leads, notes, agenda, notifications, diagnostics };
   } catch (error) { return { ok: false, reason: error.message || 'invalid_backup' }; }
 });
