@@ -38,7 +38,7 @@ jobs:
           npm test
 
       - name: Build Windows installers
-        run: npm run dist:win
+        run: npm run dist:win -- --publish never
 
       - name: Upload installers to release
         env:
