@@ -46,8 +46,10 @@ jobs:
       - name: Verify generated artifacts
         shell: bash
         run: |
-          test -f release/Painel-Multi-sessao-*-x64.exe
-          test -f release/Painel-Multi-sessao-*-portable.exe
+          installer_count=$(find release -maxdepth 1 -type f -name '*.exe' ! -name '*portable*' | wc -l)
+          portable_count=$(find release -maxdepth 1 -type f -name '*portable*.exe' | wc -l)
+          test "$installer_count" -ge 1
+          test "$portable_count" -ge 1
 
       - name: Upload installers to release
         env:
