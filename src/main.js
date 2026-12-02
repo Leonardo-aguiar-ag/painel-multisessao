@@ -11,7 +11,7 @@ const { Worker } = require('node:worker_threads');
 const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
-const { recoveryDelay, canRecover } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -75,7 +75,7 @@ let viewLayout = { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3, gap
 let chromeLayout = { sidebarCollapsed: false, topbarCollapsed: false, workspaceToolsCollapsed: false, focusMode: false };
 let tray = null;
 let forceQuit = false;
-let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: true, autoSuspendAfterMinutes: 10, memoryLimitMb: 1536, lockAfterMinutes: 0, restoreSessionsOnLaunch: false, updateFeed: '' };
+let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, autoSuspendAfterMinutes: 0, memoryLimitMb: 1536, lockAfterMinutes: 0, restoreSessionsOnLaunch: false, updateFeed: '' };
 let memoryGuardTimer = null;
 let idleGuardTimer = null;
 const sessionActivityAt = new Map();
@@ -92,24 +92,24 @@ const appLock = createAppLock({ app, safeStorage });
 function readAppPreferences() {
   try {
     const value = JSON.parse(fs.readFileSync(dataPath('preferences.json'), 'utf8'));
-    const needsMemoryPolicyMigration = !Object.hasOwn(value, 'memoryPolicyVersion');
+    const needsMemoryPolicyMigration = Number(value.memoryPolicyVersion) < 2;
     appPreferences = {
       closeToTray: value.closeToTray !== false,
       startWithWindows: Boolean(value.startWithWindows),
       preventSleep: Boolean(value.preventSleep),
-      autoSuspendInactive: Object.hasOwn(value, 'autoSuspendInactive') ? Boolean(value.autoSuspendInactive) : true,
-      autoSuspendAfterMinutes: Number.isFinite(Number(value.autoSuspendAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.autoSuspendAfterMinutes)))) : 10,
+      autoSuspendInactive: needsMemoryPolicyMigration ? false : Object.hasOwn(value, 'autoSuspendInactive') ? Boolean(value.autoSuspendInactive) : false,
+      autoSuspendAfterMinutes: needsMemoryPolicyMigration ? 0 : Number.isFinite(Number(value.autoSuspendAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.autoSuspendAfterMinutes)))) : 0,
       memoryLimitMb: Object.hasOwn(value, 'memoryLimitMb') && Number.isFinite(Number(value.memoryLimitMb)) ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 1536,
       lockAfterMinutes: Number.isFinite(Number(value.lockAfterMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(value.lockAfterMinutes)))) : 0,
       restoreSessionsOnLaunch: Object.hasOwn(value, 'restoreSessionsOnLaunch') ? value.restoreSessionsOnLaunch !== false : false,
       updateFeed: typeof value.updateFeed === 'string' && value.updateFeed.startsWith('https://') ? value.updateFeed.slice(0, 500) : ''
     };
     if (needsMemoryPolicyMigration) {
-      appPreferences.autoSuspendInactive = true;
-      appPreferences.autoSuspendAfterMinutes = 10;
-      appPreferences.memoryLimitMb = 1536;
-      appPreferences.restoreSessionsOnLaunch = false;
-      appPreferences.memoryPolicyVersion = 1;
+      appPreferences.autoSuspendInactive = false;
+      appPreferences.autoSuspendAfterMinutes = 0;
+      appPreferences.memoryLimitMb = Number.isFinite(Number(value.memoryLimitMb)) ? Math.max(0, Math.min(32768, Math.round(Number(value.memoryLimitMb)))) : 1536;
+      appPreferences.restoreSessionsOnLaunch = Object.hasOwn(value, 'restoreSessionsOnLaunch') ? value.restoreSessionsOnLaunch !== false : false;
+      appPreferences.memoryPolicyVersion = 2;
       writeAppPreferences();
     }
   } catch { /* Primeira inicialização usa padrões locais seguros. */ }
@@ -490,8 +490,7 @@ async function inspectWhatsAppStatus(accountId, view) {
 function startSessionStatusPolling(accountId, view) {
   if (sessionStatusPollers.has(accountId)) clearInterval(sessionStatusPollers.get(accountId));
   const timer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
-    if (!workspaceVisible && activeAccountId !== accountId && !activeAccountIds.includes(accountId)) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     void inspectWhatsAppStatus(accountId, view);
   }, SESSION_HEALTH_INTERVAL_MS);
   timer.unref?.();
@@ -797,7 +796,9 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
   const account = readAccounts().find((item) => item.id === id);
   if (!account || !mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: 'account_not_found' };
   touchSessionActivity(id);
-  if (display && appPreferences.autoSuspendInactive && !activeAccountIds.includes(id)) for (const otherId of [...waViews.keys()]) if (otherId !== id) suspendWhatsAppView(otherId);
+  // Alternar o perfil não deve destruir as outras WebContentsViews. A suspensão
+  // automática é responsabilidade do idle/memory guard; fazê-la aqui causava
+  // ERR_FAILED (-2) nas sessões que ainda estavam carregando.
   await loadSavedExtensions(id);
   let view = waViews.get(id);
   if (view && view.webContents.isDestroyed()) { try { mainWindow.contentView.removeChildView(view); } catch {} waViews.delete(id); view = null; }
@@ -807,7 +808,8 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       webPreferences: {
         session: getAccountSession(id),
         spellcheck: true, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
-        backgroundThrottling: true
+        // Sessões ocultas/minimizadas continuam processando mensagens e notificações.
+        backgroundThrottling: false
       }
     });
     view.webContents.setUserAgent(waUserAgent);
@@ -854,7 +856,13 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     view.webContents.on('before-input-event', () => touchSessionActivity(id));
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
+      if (isTransientNavigationError(errorCode)) {
+        publishSessionStatus(id, 'loading', 'Falha transitória ao carregar o WhatsApp Web; tentando novamente');
+        scheduleSessionRecovery(id);
+        return;
+      }
       publishSessionStatus(id, 'error', `${errorDescription || 'Falha de rede'} (${errorCode})`, true);
+      scheduleSessionRecovery(id);
     });
     view.webContents.on('render-process-gone', () => {
       publishSessionStatus(id, 'error', 'O processo da sessão caiu; tentando recuperar automaticamente', true);
@@ -875,7 +883,12 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     const loading = view.webContents.loadURL(url);
     if (display) {
       try { await loading; }
-      catch (error) { publishSessionStatus(id, 'error', error.message, true); return { ok: false, reason: error.message }; }
+      catch (error) {
+        // did-fail-load já publica e agenda a recuperação. Evite emitir um
+        // segundo alerta/toast para a mesma navegação falha.
+        if (!isTransientNavigationError(error?.code)) publishSessionStatus(id, 'error', error.message, false);
+        return { ok: false, reason: error.message };
+      }
     } else loading.catch((error) => publishSessionStatus(id, 'error', error.message, true));
   } else void inspectWhatsAppStatus(id, view);
   return { ok: true, accountId: id, userAgentVersion: chromeVersion, viewMode: viewLayout.mode };
@@ -1162,7 +1175,7 @@ async function openExtensionPopup(accountId, extensionId) {
       webPreferences: {
         session: getAccountSession(id),
         spellcheck: true, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
-        backgroundThrottling: true
+        backgroundThrottling: false
       }
     });
     popupView.webContents.setUserAgent(waUserAgent);
