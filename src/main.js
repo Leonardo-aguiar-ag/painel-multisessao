@@ -8,9 +8,12 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { execFileSync } = require('node:child_process');
 const { Worker } = require('node:worker_threads');
+const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
+const { recoveryDelay, canRecover } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const logger = createLogger('main');
 let mainWindow;
 let reminderFloaterWindow = null;
 let reminderFloaterDismissed = false;
@@ -36,6 +39,9 @@ const WORKSPACE_TOOLBAR_HEIGHT = 78;
 const COLLAPSED_WORKSPACE_TOOLBAR_HEIGHT = 48;
 const MAX_EXTENSION_BYTES = 150 * 1024 * 1024;
 const MAX_EXTENSION_FILES = 25000;
+const MAX_ACCOUNTS = 32;
+const MAX_VISIBLE_SESSIONS = 8;
+const SESSION_HEALTH_INTERVAL_MS = 7000;
 app.userAgentFallback = waUserAgent;
 
 const waViews = new Map();
@@ -47,6 +53,8 @@ const sessionRecoveryAttempts = new Map();
 const removingAccountIds = new Set();
 const accountUnreadCounts = new Map();
 const accountMessageStats = new Map();
+const sessionResponseTimes = new Map();
+const pendingSessionStorageSnapshots = new Map();
 const whatsappNotificationFingerprints = new Map();
 const permissionSessions = new WeakSet();
 const browserExtensionCandidates = new Map();
@@ -429,6 +437,7 @@ function updateUnreadCount(accountId, count) {
 }
 async function inspectWhatsAppStatus(accountId, view) {
   if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) return;
+  const startedAt = Date.now();
   if (sessionStatuses.get(accountId)?.state === 'error') return;
   try {
     const detected = await view.webContents.executeJavaScript(`(() => {
@@ -447,6 +456,7 @@ async function inspectWhatsAppStatus(accountId, view) {
       }).filter(Boolean).slice(0, 5);
       return { qr: qrCanvas && qrText, chatList, messageStats: { received, sent }, unreadChats };
     })()`);
+    sessionResponseTimes.set(accountId, Date.now() - startedAt);
     if (detected?.messageStats) updateMessageStats(accountId, detected.messageStats);
     if (Array.isArray(detected?.unreadChats)) {
       const label = readAccounts().find((item) => item.id === accountId)?.label || 'WhatsApp';
@@ -471,7 +481,11 @@ async function inspectWhatsAppStatus(accountId, view) {
     if (detected?.qr) publishSessionStatus(accountId, 'qr', 'QR disponível; escaneie com o WhatsApp do celular', true);
     else if (detected?.chatList) publishSessionStatus(accountId, 'connected', 'Lista de conversas visível nesta sessão');
     else publishSessionStatus(accountId, 'ready', 'WhatsApp Web carregado; confira se há QR ou se o login já está ativo');
-  } catch { /* Uma página ainda em transição não deve gerar falso alerta. */ }
+  } catch (error) {
+    logger.warn('session_health_check_failed', { accountId, error: error?.message || String(error) });
+    publishSessionStatus(accountId, 'error', 'A sessão não respondeu ao health check; reconexão controlada agendada', true);
+    scheduleSessionRecovery(accountId);
+  }
 }
 function startSessionStatusPolling(accountId, view) {
   if (sessionStatusPollers.has(accountId)) clearInterval(sessionStatusPollers.get(accountId));
@@ -479,7 +493,7 @@ function startSessionStatusPolling(accountId, view) {
     if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
     if (!workspaceVisible && activeAccountId !== accountId && !activeAccountIds.includes(accountId)) return;
     void inspectWhatsAppStatus(accountId, view);
-  }, 7000);
+  }, SESSION_HEALTH_INTERVAL_MS);
   timer.unref?.();
   sessionStatusPollers.set(accountId, timer);
 }
@@ -689,7 +703,7 @@ function scheduleSessionRecovery(accountId) {
   const prior = sessionRecoveryAttempts.get(accountId);
   if (prior?.timer) clearTimeout(prior.timer);
   const attempts = (prior?.attempts || 0) + 1;
-  if (attempts > 5) {
+  if (!canRecover(attempts)) {
     sessionRecoveryAttempts.delete(accountId);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wa-session-error', { accountId, exhausted: true });
     return;
@@ -708,7 +722,7 @@ function scheduleSessionRecovery(accountId) {
         return { ok: true };
       } catch (error) { publishSessionStatus(accountId, 'error', `Falha na recuperação automática: ${error.message}`, true); scheduleSessionRecovery(accountId); return { ok: false, reason: 'recovery_failed' }; }
     });
-  }, Math.min(1500 * attempts, 7500));
+  }, recoveryDelay(attempts));
   timer.unref?.();
   sessionRecoveryAttempts.set(accountId, { attempts, timer });
 }
@@ -831,7 +845,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       if (!allowedNavigation(target, id)) event.preventDefault();
     });
     view.webContents.on('did-start-loading', () => publishSessionStatus(id, 'loading', 'Carregando WhatsApp Web…'));
-    view.webContents.on('did-finish-load', () => { sessionRecoveryAttempts.delete(id); void inspectWhatsAppStatus(id, view); });
+    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); try { await view.webContents.executeJavaScript(`(values=>{ for(const [k,v] of Object.entries(values)){ try{ localStorage.setItem(k,v); }catch{} } return true; })(${JSON.stringify(snapshot)})`); } catch {} } void inspectWhatsAppStatus(id, view); });
     view.webContents.on('page-title-updated', (_event, title) => {
       touchSessionActivity(id);
       const count = parseTitleUnread(title);
@@ -1298,7 +1312,7 @@ async function exportWhatsAppSessionCookies() {
 }
 async function restoreWhatsAppSessionCookies(entries) {
   if (!Array.isArray(entries)) return;
-  for (const group of entries.slice(0, 8)) {
+  for (const group of entries.slice(0, MAX_ACCOUNTS)) {
     const account = readAccounts().find((item) => item.id === group.accountId);
     if (!account || !Array.isArray(group.cookies)) continue;
     const accountSession = getAccountSession(account.id);
@@ -1310,6 +1324,33 @@ async function restoreWhatsAppSessionCookies(entries) {
   }
 }
 
+async function exportWhatsAppStorageSnapshots() {
+  const output = [];
+  for (const account of readAccounts()) {
+    const view = waViews.get(account.id);
+    if (!view || view.webContents.isDestroyed()) { output.push({ accountId: account.id, localStorage: {}, indexedDb: [] }); continue; }
+    try {
+      const snapshot = await view.webContents.executeJavaScript(`(async()=>{
+        const localStorage = Object.fromEntries(Object.keys(window.localStorage||{}).slice(0,500).map(k=>[k,String(localStorage.getItem(k)||'').slice(0,20000)]));
+        const indexedDb = [];
+        if (indexedDB.databases) for (const db of await indexedDB.databases()) indexedDb.push({name: String(db.name||'').slice(0,160), version: Number(db.version)||1});
+        return {localStorage,indexedDb};
+      })()`);
+      output.push({ accountId: account.id, ...snapshot });
+    } catch { output.push({ accountId: account.id, localStorage: {}, indexedDb: [] }); }
+  }
+  return output;
+}
+async function restoreWhatsAppStorageSnapshots(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const item of entries.slice(0, MAX_ACCOUNTS)) {
+    const view = waViews.get(item.accountId);
+    if (!item?.localStorage || typeof item.localStorage !== 'object') continue;
+    const values = Object.fromEntries(Object.entries(item.localStorage).slice(0,500).map(([k,v])=>[String(k).slice(0,200),String(v).slice(0,20000)]));
+    if (!view || view.webContents.isDestroyed()) { pendingSessionStorageSnapshots.set(item.accountId, values); continue; }
+    try { await view.webContents.executeJavaScript(`(values=>{ for(const [k,v] of Object.entries(values)){ try{ localStorage.setItem(k,v); }catch{} } return true; })(${JSON.stringify(values)})`); } catch {}
+  }
+}
 function deriveBackupKey(passphrase, salt) {
   return new Promise((resolve, reject) => crypto.scrypt(passphrase, salt, 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, key) => error ? reject(error) : resolve(key)));
 }
@@ -1427,6 +1468,11 @@ ipcMain.handle('lock:verify', (_event, password) => { const result = appLock.ver
 ipcMain.handle('app:preferences:load', () => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() }));
 ipcMain.handle('app:preferences:update', (_event, patch) => updatePreferences(patch && typeof patch === 'object' ? patch : {}));
 ipcMain.handle('media:system-status', () => getSystemMediaAccessStatus());
+ipcMain.handle('app:metrics', () => {
+  const metrics = app.getAppMetrics();
+  const totalMb = Math.round(metrics.reduce((sum, item) => sum + (Number(item.memory?.workingSetSize) || 0), 0) / 1024);
+  return { activeSessions: waViews.size, totalSessions: readAccounts().length, totalMb, responseTimeMs: Object.fromEntries(sessionResponseTimes), collectedAt: new Date().toISOString() };
+});
 ipcMain.handle('app:memory', () => {
   const metrics = app.getAppMetrics();
   const total = metrics.reduce((sum, item) => sum + (Number(item.memory?.workingSetSize) || 0), 0);
@@ -1436,7 +1482,7 @@ ipcMain.handle('accounts:unread', () => Object.fromEntries(readAccounts().map((a
 ipcMain.handle('accounts:list', () => readAccounts());
 ipcMain.handle('accounts:reorder', (_event, requestedOrder) => {
   const accounts = readAccounts();
-  if (!Array.isArray(requestedOrder) || requestedOrder.length !== accounts.length || requestedOrder.length > 8) return { ok: false, reason: 'invalid_order' };
+  if (!Array.isArray(requestedOrder) || requestedOrder.length !== accounts.length || requestedOrder.length > MAX_ACCOUNTS) return { ok: false, reason: 'invalid_order' };
   const ids = requestedOrder.map(normalizeId);
   const knownIds = new Set(accounts.map((account) => account.id));
   if (ids.some((id) => !id || !knownIds.has(id)) || new Set(ids).size !== accounts.length) return { ok: false, reason: 'invalid_order' };
@@ -1449,7 +1495,7 @@ ipcMain.handle('accounts:reorder', (_event, requestedOrder) => {
 });
 ipcMain.handle('accounts:restore-saved', () => blockedWhileLocked() || restoreSavedSessions());
 ipcMain.handle('accounts:statuses', () => Object.fromEntries(readAccounts().map((account) => [account.id, getSessionStatus(account.id)])));
-ipcMain.handle('accounts:metrics', () => Object.fromEntries(readAccounts().map((account) => [account.id, getMessageStats(account.id)])));
+ipcMain.handle('accounts:metrics', () => Object.fromEntries(readAccounts().map((account) => [account.id, { ...getMessageStats(account.id), responseTimeMs: sessionResponseTimes.get(account.id) || null, active: waViews.has(account.id) }])));
 ipcMain.handle('accounts:recover', async (_event, accountId) => {
   if (blockedWhileLocked()) return blockedWhileLocked();
   const id = normalizeId(accountId);
@@ -1469,7 +1515,7 @@ ipcMain.handle('accounts:add', (_event, label) => {
   const cleanLabel = String(label || '').trim().slice(0, 60);
   if (!cleanLabel) return { ok: false, reason: 'label_required' };
   const accounts = readAccounts();
-  if (accounts.length >= 8) return { ok: false, reason: 'account_limit' };
+  if (accounts.length >= MAX_ACCOUNTS) return { ok: false, reason: 'account_limit' };
   const account = { id: crypto.randomUUID(), label: cleanLabel, tags: [], hiddenInSidebar: false, connected: false, extensions: [], mediaSettings: normalizeMediaSettings(), createdAt: new Date().toISOString() };
   accounts.push(account); writeAccounts(accounts);
   refreshTrayMenu();
@@ -1536,7 +1582,7 @@ ipcMain.handle('accounts:suspend', (_event, accountId) => suspendWhatsAppView(ac
 ipcMain.handle('accounts:hide-all', () => hideAllViews());
 ipcMain.handle('layout:set-visible', async (_event, ids = []) => {
   const known = new Set(readAccounts().map((account) => account.id));
-  const clean = Array.isArray(ids) ? ids.map(normalizeId).filter((id) => id && known.has(id)).slice(0, 8) : [];
+  const clean = Array.isArray(ids) ? ids.map(normalizeId).filter((id) => id && known.has(id)).slice(0, MAX_VISIBLE_SESSIONS) : [];
   for (const id of clean) await openWhatsAppView(id, WA_URL, false);
   activeAccountIds = clean; activeAccountId = clean[0] || null; workspaceVisible = clean.length > 0; updateViewBounds();
   return { ok: true, accountIds: [...activeAccountIds] };
@@ -1731,6 +1777,7 @@ ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
       activity: cleanBackupActivity(payload.activity ?? vaultMemory.activity), leads: cleanBackupLeads(vaultMemory.leads), notes: cleanBackupNotes(vaultMemory.notes),
       agenda: cleanProductivityItems(payload.agenda ?? vaultMemory.agenda, 500), notifications: cleanProductivityItems(payload.notifications ?? vaultMemory.notifications, 300), diagnostics: cleanProductivityItems(payload.diagnostics ?? vaultMemory.diagnostics, 50), whatsappSessionCookies: await exportWhatsAppSessionCookies()
     };
+    backup.sessionStorage = await exportWhatsAppStorageSnapshots();
     const envelope = await runBackupWorker('encrypt', { data: backup, passphrase });
     await fs.promises.writeFile(result.filePath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
     return { ok: true, filePath: result.filePath };
@@ -1748,7 +1795,7 @@ ipcMain.handle('backup:restore', async (_event, passphrase) => {
     const envelope = JSON.parse(await fs.promises.readFile(picked.filePaths[0], 'utf8'));
     const backup = await runBackupWorker('decrypt', { envelope, passphrase });
     if (backup.format !== 'painel-multisessao-backup-data' || backup.version !== 1 || !Array.isArray(backup.accounts)) return { ok: false, reason: 'invalid_backup' };
-    const importedAccounts = backup.accounts.slice(0, 8).filter((item) => item && /^[a-f0-9-]{36}$/i.test(String(item.id || '')) && typeof item.label === 'string' && item.label.trim()).map((item) => ({ id: item.id.toLowerCase(), label: item.label.trim().slice(0, 60), createdAt: typeof item.createdAt === 'string' ? item.createdAt.slice(0, 40) : new Date().toISOString() }));
+    const importedAccounts = backup.accounts.slice(0, MAX_ACCOUNTS).filter((item) => item && /^[a-f0-9-]{36}$/i.test(String(item.id || '')) && typeof item.label === 'string' && item.label.trim()).map((item) => ({ id: item.id.toLowerCase(), label: item.label.trim().slice(0, 60), createdAt: typeof item.createdAt === 'string' ? item.createdAt.slice(0, 40) : new Date().toISOString() }));
     const responses = cleanBackupResponses(backup.responses), reminders = cleanBackupReminders(backup.reminders), activity = cleanBackupActivity(backup.activity);
     const leads = Array.isArray(backup.leads) ? cleanBackupLeads(backup.leads) : cleanBackupLeads(vaultMemory.leads);
     const notes = Array.isArray(backup.notes) ? cleanBackupNotes(backup.notes) : cleanBackupNotes(vaultMemory.notes);
@@ -1768,7 +1815,7 @@ ipcMain.handle('backup:restore', async (_event, passphrase) => {
       if (match) match.label = item.label;
       else merged.push({ ...item, connected: false, extensions: [] });
     }
-    if (merged.length > 8) return { ok: false, reason: 'account_limit_conflict' };
+    if (merged.length > MAX_ACCOUNTS) return { ok: false, reason: 'account_limit_conflict' };
     const current = vaultMemory;
     const savedVault = await writeVaultFromExplicitRestore({
       ...current, contacts: Array.isArray(current.contacts) ? current.contacts : [], campaigns: Array.isArray(current.campaigns) ? current.campaigns : [],
@@ -1777,6 +1824,7 @@ ipcMain.handle('backup:restore', async (_event, passphrase) => {
     if (!savedVault.ok) return savedVault;
     writeAccounts(merged);
     await restoreWhatsAppSessionCookies(backup.whatsappSessionCookies);
+    await restoreWhatsAppStorageSnapshots(backup.sessionStorage);
     refreshTrayMenu();
     return { ok: true, accounts: readAccounts(), responses, reminders, activity, leads, notes, agenda, notifications, diagnostics };
   } catch (error) { return { ok: false, reason: error.message || 'invalid_backup' }; }

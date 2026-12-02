@@ -4,7 +4,7 @@ Este repositório contém a base-fonte reconstruída a partir dos dois `app.asar
 
 ## Funcionalidades preservadas
 
-- múltiplas sessões WhatsApp isoladas;
+- até 32 perfis WhatsApp cadastrados, com abertura sob demanda e no máximo 8 sessões visíveis simultaneamente para preservar CPU/RAM;
 - QR/login, recuperação e suspensão de sessões;
 - extensões Chromium;
 - números, visão geral, saúde das sessões e configurações;
@@ -51,7 +51,7 @@ A versão atual implementa a primeira rodada dos sprints solicitados:
 - permite configurar suspensão automática por inatividade em **Configurações → Tray e uso de memória**, com proteção para a sessão atualmente visível.
 - aplica throttling do Chromium às views ocultas e, na atualização para a política de memória, usa suspensão após 10 minutos, limite de 1536 MB e não reabre todos os perfis automaticamente; essas opções podem ser alteradas nas configurações.
 
-O backup cifrado agora inclui um conjunto limitado de cookies da sessão WhatsApp por perfil, com restauração segura na partição isolada correspondente. IndexedDB completo, tokens internos, arquivos locais não exportáveis e extensões ainda não fazem parte do formato; alguns backups ainda podem exigir novo QR Code. A frase secreta deve ser guardada separadamente.
+O backup cifrado agora inclui um conjunto limitado de cookies da sessão WhatsApp por perfil, com restauração segura na partição isolada correspondente. O backup agora inclui cookies, localStorage e o inventário dos bancos IndexedDB por perfil, sempre cifrado; dados internos não exportáveis do WhatsApp e extensões continuam podendo exigir novo QR Code. A frase secreta deve ser guardada separadamente.
 
 ## Organização e release
 
@@ -63,3 +63,11 @@ O código de execução permanece na raiz por ser carregado diretamente pelo Ele
 - **Sprint 2 — desempenho:** concluído para cache, debounce, polling condicional, sessões ocultas suspensas e worker para backups/importações.
 - **Sprint 3 — experiência do usuário:** Inbox unificada, próxima melhor ação, onboarding inicial e presets de layout disponíveis.
 - **Sprint 4 — evolução comercial:** estrutura de leads, respostas, agenda, métricas e extensões preservada para evoluir planos, permissões e indicadores comerciais.
+
+## Capacidade e desempenho
+
+O limite de cadastro é 32 perfis. Para evitar que a quantidade de números comprometa a infraestrutura local, apenas até 8 sessões podem ficar visíveis ao mesmo tempo; os demais perfis permanecem salvos e são abertos sob demanda. Sessões inativas são suspensas conforme as políticas de RAM/inatividade, e o health check usa reconexão automática com backoff limitado a cinco tentativas. O painel expõe memória total, sessões ativas e tempo de resposta no laboratório de observabilidade.
+
+## Atualizações e assinatura
+
+O workflow `.github/workflows/build-windows-release.yml` usa `windows-latest`, valida testes e gera NSIS e portable em cada tag `v*`. Para distribuição confiável, configure no GitHub Actions os segredos `CSC_LINK` e `CSC_KEY_PASSWORD` com o certificado de assinatura de código; o electron-builder assina os artefatos quando esses segredos estão presentes. O instalador usa `electron-updater` e valida a assinatura do pacote antes de instalar; não distribua certificados no repositório.

@@ -18,7 +18,7 @@
     catch { return 'Data inválida'; }
   }
   function renderTabs(action, view) {
-    const tabs = [['list', '▤', 'Lista'], ['calendar', '▦', 'Calendário'], ['dashboard', '▥', 'Dashboard']];
+    const tabs = [['list', '▤', 'Lista'], ['week', '▥', 'Semana'], ['calendar', '▦', 'Calendário'], ['dashboard', '▥', 'Dashboard']];
     return `<nav class="task-view-tabs" aria-label="Visualização de tarefas">${tabs.map(([id, icon, label]) => `<button type="button" class="task-view-tab${view === id ? ' active' : ''}" data-action="${esc(action)}" data-view="${id}" aria-pressed="${view === id}"><span aria-hidden="true">${icon}</span>${label}</button>`).join('')}</nav>`;
   }
   function renderFilters(scope, filters, options = {}) {
@@ -58,6 +58,16 @@
     }).join('');
     const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((day) => `<span>${day}</span>`).join('');
     return `<section class="card task-calendar-card"><div class="task-calendar-toolbar"><button class="btn btn-small task-calendar-nav" type="button" data-action="${esc(actionPrefix)}-calendar-month" data-delta="-1" aria-label="Mês anterior">‹</button><strong>${esc(formatDate(shownMonth, { month: 'long', year: 'numeric' }))}</strong><button class="btn btn-small task-calendar-nav" type="button" data-action="${esc(actionPrefix)}-calendar-month" data-delta="1" aria-label="Próximo mês">›</button><button class="btn btn-small task-calendar-today" type="button" data-action="${esc(actionPrefix)}-calendar-today">Hoje</button></div><div class="task-calendar-grid"><div class="task-calendar-weekdays">${weekdays}</div><div class="task-calendar-days">${days}</div></div><div class="task-calendar-legend"><span><i class="calendar-mark pending"></i> Pendente</span><span><i class="calendar-mark overdue"></i> Atrasado</span><span><i class="calendar-mark completed"></i> Concluído</span><span><i class="calendar-mark paused"></i> Pausado</span></div></section>`;
+  }
+  function renderWeek({ actionPrefix, items, selectedDate, atOf, statusOf }) {
+    const center = atNoon(selectedDate || dateKey(new Date()));
+    const monday = new Date(center); monday.setDate(center.getDate() - ((center.getDay() + 6) % 7));
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const day = new Date(monday); day.setDate(monday.getDate() + index); const key = dateKey(day);
+      const entries = items.filter(item => dateKey(atOf(item)) === key).sort((a,b) => new Date(atOf(a))-new Date(atOf(b)));
+      return `<section class="week-day card" data-week-date="${key}" data-action="${esc(actionPrefix)}-week-drop" ondragover="event.preventDefault()"><header><strong>${esc(new Intl.DateTimeFormat('pt-BR',{weekday:'short'}).format(day))}</strong><span>${day.getDate()}/${day.getMonth()+1}</span></header><div class="week-day-items">${entries.map(item => `<article class="week-task status-${esc(statusOf(item))}" draggable="true" data-week-task-id="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'}).format(new Date(atOf(item))))}</small></article>`).join('') || '<span class="muted">Livre</span>'}</div></section>`;
+    }).join('');
+    return `<section class="week-board">${days}</section>`;
   }
   function renderDashboard(items, config) {
     const now = new Date();
@@ -106,5 +116,5 @@
   }
   function completedCountsTotal(data) { return data.reduce((sum, item) => sum + item.count, 0); }
 
-  window.taskViews = { dateKey, atNoon, formatDate, renderTabs, renderFilters, renderStats, renderCalendar, renderDashboard };
+  window.taskViews = { dateKey, atNoon, formatDate, renderTabs, renderFilters, renderStats, renderCalendar, renderWeek, renderDashboard };
 })();

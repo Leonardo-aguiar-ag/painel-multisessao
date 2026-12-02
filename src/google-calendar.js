@@ -9,6 +9,11 @@ function base64url(value) { return Buffer.from(value).toString('base64').replace
 function createPkceVerifier() { return base64url(crypto.randomBytes(32)); }
 function createPkceChallenge(verifier) { return base64url(crypto.createHash('sha256').update(verifier).digest()); }
 
+function createOAuthAuthorizationUrl({ clientId, redirectUri, state, challenge }) {
+  const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  auth.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly', access_type: 'offline', prompt: 'consent', state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
+  return auth.toString();
+}
 function createGoogleCalendar({ app, safeStorage, shell }) {
   const file = () => path.join(app.getPath('userData'), 'google-calendar.bin');
   let memory = null;
@@ -68,9 +73,8 @@ function createGoogleCalendar({ app, safeStorage, shell }) {
     });
     await new Promise((resolve, reject) => { authServer.once('error', reject); authServer.listen(0, '127.0.0.1', resolve); });
     authTimeout = setTimeout(() => { authServer?.close(); authServer = null; authTimeout = null; }, 5 * 60 * 1000); authTimeout.unref?.();
-    const redirect = `http://127.0.0.1:${authServer.address().port}/oauth2callback`, auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-    auth.search = new URLSearchParams({ client_id: s.clientId, redirect_uri: redirect, response_type: 'code', scope: 'openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly', access_type: 'offline', prompt: 'consent', state, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
-    await shell.openExternal(auth.toString()); return { ok: true };
+    const redirect = `http://127.0.0.1:${authServer.address().port}/oauth2callback`;
+    await shell.openExternal(createOAuthAuthorizationUrl({ clientId: s.clientId, redirectUri: redirect, state, challenge })); return { ok: true };
   }
   async function calendars() { const token = await accessToken(); const out = await request('GET', 'https://www.googleapis.com/calendar/v3/users/me/calendarList', null, { Authorization: `Bearer ${token}` }); return (out.items || []).map(x => ({ id: x.id, name: x.summary || x.id, primary: Boolean(x.primary) })); }
   async function selectCalendar(id, name) { return save({ calendarId: String(id || 'primary').slice(0, 300), calendarName: String(name || id || 'Principal').slice(0, 200), syncToken: null }); }
@@ -94,6 +98,6 @@ function createGoogleCalendar({ app, safeStorage, shell }) {
     return (out.items || []).filter(e => e.extendedProperties?.private?.painelId).map(e => ({ googleEventId: e.id, id: e.extendedProperties.private.painelId, kind: e.extendedProperties.private.painelTipo, status: e.status, title: e.summary?.replace(/^\[Concluído\] /, '') || '', description: e.description || '', at: e.start?.dateTime || e.start?.date, priority: e.extendedProperties.private.painelPriority || '', type: e.extendedProperties.private.painelType || '', leadId: e.extendedProperties.private.painelLeadId || '', accountId: e.extendedProperties.private.painelAccountId || '', note: e.extendedProperties.private.painelNote || e.description || '' }));
   }
   function disconnect() { return save({ tokens: null, calendarId: 'primary', calendarName: 'Principal', syncToken: null, queue: [] }); }
-  return { status, configure, connect, calendars, selectCalendar, sync, flushQueue, pull, disconnect, createPkceChallenge };
+  return { status, configure, connect, calendars, selectCalendar, sync, flushQueue, pull, disconnect, createPkceChallenge, createOAuthAuthorizationUrl };
 }
-module.exports = { createGoogleCalendar, createPkceVerifier, createPkceChallenge };
+module.exports = { createGoogleCalendar, createPkceVerifier, createPkceChallenge, createOAuthAuthorizationUrl };

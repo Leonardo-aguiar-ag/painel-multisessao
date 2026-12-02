@@ -6,7 +6,7 @@ on:
       tag:
         description: 'Tag da release para gerar os instaladores'
         required: true
-        default: 'v0.21.4'
+        default: 'v0.22.0'
   push:
     tags:
       - 'v*'
@@ -38,7 +38,16 @@ jobs:
           npm test
 
       - name: Build Windows installers
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: npm run dist:win -- --publish never --x64
+
+      - name: Verify generated artifacts
+        shell: bash
+        run: |
+          test -f release/*nsis*.exe || test -f release/*Setup*.exe
+          test -f release/*portable*.exe
 
       - name: Upload installers to release
         env:

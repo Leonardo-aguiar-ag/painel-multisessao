@@ -77,4 +77,4 @@ async function extractZipSafe(filePath, destination, { maxBytes = 150 * 1024 * 1
   return { files, bytes };
 }
 
-module.exports = { extractZipSafe };
+module.exports = { extractZipSafe, safeEntryPath, isSymlink };

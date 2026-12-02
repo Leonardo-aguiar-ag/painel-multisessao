@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('panelApi', {
     update: (patch) => ipcRenderer.invoke('app:preferences:update', patch)
   },
   memory: () => ipcRenderer.invoke('app:memory'),
+  metrics: () => ipcRenderer.invoke('app:metrics'),
   media: { systemStatus: () => ipcRenderer.invoke('media:system-status') },
   accounts: {
     list: () => ipcRenderer.invoke('accounts:list'),
@@ -76,6 +77,7 @@ contextBridge.exposeInMainWorld('panelApi', {
     install: () => ipcRenderer.invoke('updates:install')
   },
   onSessionStatus: (callback) => subscribe('session-status', callback),
+  onMetrics: (callback) => subscribe('app-metrics', callback),
   onSessionMetrics: (callback) => subscribe('session-metrics', callback),
   onSessionAlertOpen: (callback) => subscribe('session-alert-open', callback),
   onExtensionLoadError: (callback) => subscribe('extension-load-error', callback),
