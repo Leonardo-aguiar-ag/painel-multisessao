@@ -46,8 +46,8 @@ jobs:
       - name: Verify generated artifacts
         shell: bash
         run: |
-          test -f release/*nsis*.exe || test -f release/*Setup*.exe
-          test -f release/*portable*.exe
+          test -f release/Painel-Multi-sessao-*-x64.exe
+          test -f release/Painel-Multi-sessao-*-portable.exe
 
       - name: Upload installers to release
         env:
