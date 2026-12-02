@@ -6,7 +6,7 @@ on:
       tag:
         description: 'Tag da release para gerar os instaladores'
         required: true
-        default: 'v0.22.0'
+        default: 'v0.22.2'
   push:
     tags:
       - 'v*'
