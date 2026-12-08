@@ -1213,6 +1213,8 @@ async function init() {
   state.responses = savedResponses.length || !legacyResponses.length ? savedResponses : legacyResponses;
   state.reminders = Array.isArray(vault.value?.reminders) ? vault.value.reminders : []; state.agenda = Array.isArray(vault.value?.agenda) ? vault.value.agenda : []; state.notifications = Array.isArray(vault.value?.notifications) ? vault.value.notifications : []; state.diagnostics = Array.isArray(vault.value?.diagnostics) ? vault.value.diagnostics : [];
   state.preferences = { ...state.preferences, ...preferences };
+  const versionLabel = document.getElementById('app-version');
+  if (versionLabel && appStatus.version) versionLabel.textContent = `Painel local · ${appStatus.version}`;
   if (!readUiPreference('panel-theme', '')) state.theme = appStatus.systemTheme === 'dark' ? 'dark' : 'light';
   applyTheme(state.theme, false);
   state.viewLayout = appStatus.viewLayout || state.viewLayout; state.viewLayout.zoomByAccount = state.viewLayout.zoomByAccount || {}; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];

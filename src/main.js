@@ -1792,7 +1792,14 @@ ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
     };
     backup.sessionStorage = await exportWhatsAppStorageSnapshots();
     const envelope = await runBackupWorker('encrypt', { data: backup, passphrase });
-    await fs.promises.writeFile(result.filePath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
+    const tempPath = `${result.filePath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    try {
+      await fs.promises.writeFile(tempPath, JSON.stringify(envelope, null, 2), { mode: 0o600, flag: 'wx' });
+      await fs.promises.rename(tempPath, result.filePath);
+    } catch (error) {
+      await fs.promises.rm(tempPath, { force: true }).catch(() => {});
+      throw error;
+    }
     return { ok: true, filePath: result.filePath };
   }
   catch (error) { return { ok: false, reason: error.message }; }
