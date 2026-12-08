@@ -688,5 +688,5 @@
     return null;
   }
   window.salesToolsTest = Object.freeze({ validCpf, validCnpj, normalizePhone, calculateExpression, parseCsv, validateLead });
-  window.salesTools = { init, render, handleAction, onInput, replaceData, toggleFocus, getLeads: () => leads };
+  window.salesTools = { init, render, handleAction, onInput, replaceData, toggleFocus, getLeads: () => leads, getNotes: () => notes };
 })();

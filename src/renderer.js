@@ -3,7 +3,7 @@ const content = $('#page-content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
 const appShell = $('.app-shell');
-const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', 'quick-links': 'Links Rápidos' };
+const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', automations: 'Automações locais', 'quick-links': 'Links Rápidos' };
 const state = {
   page: 'overview', accounts: [], selectedAccountId: '', focusMode: false, responseProfileFilter: 'all',
   viewLayout: { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3 },
@@ -621,9 +621,10 @@ function renderWorkspaceTools() {
 window.addEventListener('resize', () => { if (state.page === 'workspace') renderWorkspaceTools(); });
 function render() {
   const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks };
+  const operationsPage = window.operationsTools?.render?.(state.page, state);
   const extraPage = window.salesTools?.render?.(state.page, state);
   const productivityPage = window.productivityTools?.render?.(state.page, state);
-  content.innerHTML = extraPage ?? productivityPage ?? (renderers[state.page] || renderOverview)();
+  content.innerHTML = operationsPage ?? extraPage ?? productivityPage ?? (renderers[state.page] || renderOverview)();
   window.panelRender = render;
   $('#nav-account-count').textContent = String(state.accounts.length); const unreadNotifications = state.notifications.filter((n) => !n.read && !n.archived).length; if ($('#nav-notification-count')) $('#nav-notification-count').textContent = String(unreadNotifications);
   renderSessionNav(); renderWorkspaceTools(); updateStorageStatus();
@@ -689,6 +690,8 @@ document.addEventListener('change', (event) => {
   reminderFilters[field.dataset.filterKey]=field.value;
   render();
 });
+document.addEventListener('input', (event) => { window.operationsTools?.onInput?.(event, state); });
+document.addEventListener('change', (event) => { window.operationsTools?.onChange?.(event, state); });
 document.addEventListener('input', (event) => {
   const field=event.target.closest('[data-task-search="reminders"]');
   if(!field)return;
@@ -750,6 +753,7 @@ document.addEventListener('click', async (event) => {
   const action = button.dataset.action;
   if (await window.salesTools?.handleAction?.(action, button, state)) return;
   if (await window.productivityTools?.handleAction?.(action, button, state)) return;
+  if (await window.operationsTools?.handleAction?.(action, button, state)) return;
   if (action === 'copy-official-cnpj') {
     const cnpj = ($('#official-cnpj')?.value || '').replace(/\D/g, '');
     if (cnpj.length !== 14) { showToast('Informe os 14 dígitos do CNPJ para copiá-lo.', 'warn'); return; }
