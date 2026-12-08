@@ -1624,7 +1624,10 @@ ipcMain.handle('layout:set-zoom', (_event, accountId, value) => {
   const view = waViews.get(id); try { if (view && !view.webContents.isDestroyed()) view.webContents.setZoomFactor(viewLayout.zoomByAccount[id]); } catch {}
   persistLayout(); updateViewBounds(); return { ok: true, zoom: viewLayout.zoomByAccount[id], layout: { ...viewLayout } };
 });
-ipcMain.handle('layout:set-mode', (_event, mode) => applyLayout({ mode: mode === 'mobile' ? 'mobile' : 'desktop', ...(mode === 'mobile' ? { width: 430, height: 680, x: 0.5, y: 0.3 } : {}) }));
+ipcMain.handle('layout:set-mode', (_event, mode) => {
+  const nextMode = ['mobile', 'columns'].includes(mode) ? mode : 'desktop';
+  return applyLayout({ mode: nextMode, ...(nextMode === 'mobile' ? { width: 430, height: 680, x: 0.5, y: 0.3 } : {}) });
+});
 ipcMain.handle('layout:set-layout', (_event, layout) => applyLayout(layout, false));
 ipcMain.handle('layout:save', () => { persistLayout(); return { ok: true }; });
 ipcMain.handle('layout:set-chrome', (_event, layout = {}) => {

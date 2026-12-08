@@ -10,7 +10,7 @@ const state = {
   activity: [], agenda: [], notifications: [], diagnostics: [], sessionStatuses: {}, messageStats: {}, responses: [], reminders: [], unreadCounts: {}, responseSearch: '', secureStorageAvailable: false, vaultCanWrite: false, vaultState: 'uninitialized', vaultWriteWarned: false, theme: 'light',
   preferences: { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, restoreSessionsOnLaunch: true, updateFeed: '', updaterSupported: false }, mediaSystemStatus: { platform: '', microphone: 'unknown', camera: 'unknown' }, memory: null, updateInfo: { state: 'idle' },
   workspaceCollapsed: false, workspaceToolsCollapsed: false, sidebarCollapsed: false, topbarCollapsed: false, visibleAccountIds: [],
-  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }
+  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }
 };
 let pendingConfirmation = null;
 let rendererReady = false;
@@ -132,6 +132,21 @@ function applyTheme(theme = state.theme, persist = true) {
     button.textContent = state.theme === 'dark' ? '☀ Claro' : '☾ Escuro';
     button.setAttribute('aria-label', state.theme === 'dark' ? 'Ativar tema claro' : 'Ativar tema escuro');
   }
+}
+function normalizeAccentColor(value) { return /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value).toLowerCase() : '#1c8278'; }
+function accentColorForIntensity(color, intensity) {
+  const hex = normalizeAccentColor(color), rgb = [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+  const amount = Math.max(50, Math.min(140, Number(intensity) || 100)) / 100;
+  const adjusted = amount < 1 ? rgb.map((channel) => Math.round(255 - (255 - channel) * amount)) : rgb.map((channel) => Math.round(channel / amount));
+  return `#${adjusted.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+function applyAccent(color = state.accentColor, intensity = state.accentIntensity, persist = true) {
+  state.accentColor = normalizeAccentColor(color); state.accentIntensity = Math.max(50, Math.min(140, Number(intensity) || 100));
+  const accent = accentColorForIntensity(state.accentColor, state.accentIntensity);
+  document.body.style.setProperty('--accent-base', state.accentColor); document.body.style.setProperty('--teal', accent); document.body.style.setProperty('--teal-light', `${accent}22`);
+  if (persist) { try { localStorage.setItem('panel-accent-color', state.accentColor); localStorage.setItem('panel-accent-intensity', String(state.accentIntensity)); } catch {} }
+  const colorInput = $('#accent-color'), intensityInput = $('#accent-intensity'), output = $('#accent-intensity-value');
+  if (colorInput) colorInput.value = state.accentColor; if (intensityInput) intensityInput.value = String(state.accentIntensity); if (output) output.textContent = `${state.accentIntensity}%`;
 }
 function applyShellLayout() {
   appShell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
@@ -399,6 +414,7 @@ function renderSettings() {
     ${renderGoogleSettings()}
     <section class="card setting-card"><h2>Bloqueio por senha</h2><p>Protege a interface quando o painel abre ou fica sem atividade. A senha nunca é armazenada em texto puro.</p><div class="field"><label for="app-lock-password">Nova senha (mínimo 6 caracteres; vazio desativa)</label><input id="app-lock-password" type="password" maxlength="128" autocomplete="new-password"></div><div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-app-lock">Salvar bloqueio</button><span class="muted">${appLockStatus.configured ? 'Bloqueio configurado' : 'Bloqueio desativado'}</span></div></section>
     <section class="card setting-card"><h2>Tema do sistema</h2><p>Quando nenhum tema manual está salvo, o painel acompanha automaticamente o tema claro/escuro definido no Windows.</p><button class="btn btn-small" data-action="use-system-theme">Usar tema do Windows</button></section>
+    <section class="card setting-card"><h2>Cor e intensidade do painel</h2><p>Escolha a cor principal dos botões, destaques e indicadores. A alteração fica salva somente neste computador e também é usada como referência visual dentro da Central WhatsApp.</p><div class="appearance-controls"><label class="color-control"><span>Cor principal</span><input id="accent-color" type="color" value="${esc(state.accentColor)}" aria-label="Escolher cor principal"></label><label class="intensity-control"><span>Intensidade <output id="accent-intensity-value">${state.accentIntensity}%</output></span><input id="accent-intensity" type="range" min="50" max="140" step="5" value="${state.accentIntensity}" aria-label="Ajustar intensidade da cor"></label></div></section>
     <section class="card setting-card"><h2>Corretor ortográfico integrado</h2><p>As sessões WhatsApp usam o corretor nativo do Chromium em português do Brasil. Palavras incorretas podem receber sublinhado; clique com o botão direito para ver sugestões e, quando apropriado, adicioná-las ao dicionário. Esse recurso corrige ortografia — não faz revisão gramatical avançada, paráfrase nem humanização como o QuillBot. O dicionário Hunspell pode ser baixado na primeira utilização; o corretor não envia o texto digitado ao Google.</p></section>
     <section class="card setting-card"><h2>Extensões de navegador</h2><p>Importe uma cópia instalada localmente de um navegador Chromium ou use um ZIP/diretório descompactado. O app oferece suporte parcial às APIs do Chrome; algumas extensões podem não funcionar. Arquivos CRX, instalação direta pela Chrome Web Store e extensões do Firefox não são aceitos.</p></section>
     <section class="card setting-card"><h2>Tray e uso de memória</h2><p>Ocultar a área do WhatsApp apenas remove a sessão da tela e mantém sua conexão em segundo plano. Suspender encerra a view Chromium, preserva os dados locais e permite recuperar depois. A suspensão automática só funciona quando ativada e respeita a sessão atualmente visível.</p>
@@ -509,6 +525,10 @@ function backupRestoreDialog() {
 function renderSessionNav() {
   const nav = $('#session-nav');
   if (!nav) return;
+  const modeLabels = { desktop: 'Computador', columns: 'Lado a lado', mobile: 'Celular' };
+  const modeStatus = $('#sidebar-layout-status');
+  if (modeStatus) { modeStatus.textContent = `Modo: ${modeLabels[state.viewLayout.mode] || 'Computador'}`; modeStatus.hidden = state.page !== 'workspace'; }
+  appShell.dataset.layoutMode = state.viewLayout.mode || 'desktop';
   nav.innerHTML = state.accounts.map((account, index) => {
     const status = accountStatus(account);
     const unread = state.unreadCounts[account.id] || 0;
@@ -585,6 +605,9 @@ function renderWorkspaceTools() {
   const topbar = $('.topbar');
   topbar?.classList.toggle('workspace-active', workspaceActive);
   topbar?.classList.toggle('workspace-controls-collapsed', workspaceActive && (state.workspaceToolsCollapsed || state.workspaceCollapsed));
+  appShell.dataset.layoutMode = state.viewLayout.mode || 'desktop';
+  const modeStatus = $('#sidebar-layout-status');
+  if (modeStatus) { modeStatus.textContent = `Modo: ${{ desktop: 'Computador', columns: 'Lado a lado', mobile: 'Celular' }[state.viewLayout.mode] || 'Computador'}`; modeStatus.hidden = !workspaceActive; }
   appShell.classList.toggle('topbar-collapsed', state.topbarCollapsed && !workspaceActive);
   tools.hidden = state.page !== 'workspace';
   tools.classList.toggle('collapsed', state.workspaceCollapsed);
@@ -694,6 +717,12 @@ document.addEventListener('change', (event) => {
 document.addEventListener('input', (event) => { window.operationsTools?.onInput?.(event, state); });
 document.addEventListener('change', (event) => { window.operationsTools?.onChange?.(event, state); });
 document.addEventListener('input', (event) => {
+  if (event.target.id === 'accent-color' || event.target.id === 'accent-intensity') applyAccent($('#accent-color')?.value, $('#accent-intensity')?.value, false);
+});
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'accent-color' || event.target.id === 'accent-intensity') applyAccent($('#accent-color')?.value, $('#accent-intensity')?.value, true);
+});
+document.addEventListener('input', (event) => {
   const field=event.target.closest('[data-task-search="reminders"]');
   if(!field)return;
   const cursor=field.selectionStart;
@@ -728,7 +757,7 @@ dialog.addEventListener('click', (event) => { if (event.target === dialog) close
 document.addEventListener('click', async (event) => {
   const layout = event.target.closest('[data-layout]');
   if (layout) {
-    const result = await window.panelApi.layout.setMode(layout.dataset.layout === 'mobile' ? 'mobile' : 'desktop');
+    const result = await window.panelApi.layout.setMode(layout.dataset.layout);
     state.viewLayout = result.layout; render(); return;
   }
   const sessionNav = event.target.closest('[data-open-session]');
@@ -1198,6 +1227,8 @@ async function checkDueReminders() {
 async function init() {
   const hasManualTheme = Boolean(readUiPreference('panel-theme', ''));
   state.theme = readUiPreference('panel-theme', '') || 'light';
+  state.accentColor = normalizeAccentColor(readUiPreference('panel-accent-color', '#1c8278'));
+  state.accentIntensity = Math.max(50, Math.min(140, Number(readUiPreference('panel-accent-intensity', '100')) || 100));
   state.workspaceCollapsed = readUiPreference('workspace-collapsed', 'false') === 'true';
   state.workspaceToolsCollapsed = readUiPreference('workspace-tools-collapsed', 'false') === 'true';
   state.sidebarCollapsed = false;
@@ -1206,7 +1237,7 @@ async function init() {
   try { onboardingDismissed = localStorage.getItem('onboarding-dismissed') === 'true'; } catch {}
   state.quickLinks = loadQuickLinks();
   state.quickLinkGroups = loadQuickLinkGroups();
-  applyTheme(state.theme, hasManualTheme); if (!hasManualTheme) window.panelApi.theme?.set('system'); applyShellLayout();
+  applyTheme(state.theme, hasManualTheme); applyAccent(state.accentColor, state.accentIntensity, false); if (!hasManualTheme) window.panelApi.theme?.set('system'); applyShellLayout();
   const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus] = await Promise.all([
     window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),
     window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status()
