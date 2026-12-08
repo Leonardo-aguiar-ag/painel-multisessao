@@ -58,7 +58,9 @@ contextBridge.exposeInMainWorld('panelApi', {
   },
   backup: {
     export: (value, passphrase) => ipcRenderer.invoke('backup:export', value, passphrase),
-    restore: (passphrase) => ipcRenderer.invoke('backup:restore', passphrase)
+    restore: (passphrase, value) => ipcRenderer.invoke('backup:restore', passphrase, value),
+    undoRestore: (passphrase) => ipcRenderer.invoke('backup:undo-restore', passphrase),
+    snapshotStatus: () => ipcRenderer.invoke('backup:snapshot-status')
   },
   lock: { engage: () => ipcRenderer.invoke('lock:engage'), status: () => ipcRenderer.invoke('lock:status'), configure: (password) => ipcRenderer.invoke('lock:configure', password), verify: (password) => ipcRenderer.invoke('lock:verify', password) },
   reminders: { notify: (id) => ipcRenderer.invoke('reminders:notify', id), show: () => ipcRenderer.invoke('reminders:show') },
