@@ -354,6 +354,14 @@ function updateMessageStats(accountId, stats) {
   return next;
 }
 function originOf(value) { try { return new URL(value).origin; } catch { return ''; } }
+function openExternalUrl(value) {
+  try {
+    const target = new URL(String(value || ''));
+    if (!['http:', 'https:'].includes(target.protocol)) return false;
+    void shell.openExternal(target.toString()).catch(() => {});
+    return true;
+  } catch { return false; }
+}
 function normalizeMediaSettings(value = {}) {
   value = value && typeof value === 'object' ? value : {};
   return {
@@ -750,12 +758,12 @@ function createWhatsAppCallWindow(accountId, sourceWebContents, options) {
   callWindow.webContents.setUserAgent(waUserAgent);
   try { callWindow.webContents.setAudioMuted(!normalizeMediaSettings(account?.mediaSettings).audioOutputEnabled); } catch {}
   callWindow.webContents.on('will-navigate', (event, target) => {
-    if (originOf(target) !== 'https://web.whatsapp.com') event.preventDefault();
+    if (originOf(target) !== 'https://web.whatsapp.com') { event.preventDefault(); openExternalUrl(target); }
   });
   callWindow.webContents.on('will-redirect', (event, target) => {
-    if (originOf(target) !== 'https://web.whatsapp.com') event.preventDefault();
+    if (originOf(target) !== 'https://web.whatsapp.com') { event.preventDefault(); openExternalUrl(target); }
   });
-  callWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  callWindow.webContents.setWindowOpenHandler(({ url: target }) => { openExternalUrl(target); return { action: 'deny' }; });
   let windows = callWindows.get(id);
   if (!windows) { windows = new Set(); callWindows.set(id, windows); }
   windows.add(callWindow);
@@ -815,7 +823,8 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     view.webContents.setUserAgent(waUserAgent);
     attachSpellcheckContextMenu(view.webContents);
     view.webContents.setWindowOpenHandler((details) => {
-      if (!isWhatsAppPopup(details) || (callWindows.get(id)?.size || 0) >= 2) return { action: 'deny' };
+      if (!isWhatsAppPopup(details)) { openExternalUrl(details?.url); return { action: 'deny' }; }
+      if ((callWindows.get(id)?.size || 0) >= 2) return { action: 'deny' };
       const account = readAccounts().find((item) => item.id === id);
       if (!account || !mainWindow || mainWindow.isDestroyed()) return { action: 'deny' };
       return {
@@ -844,7 +853,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       };
     });
     view.webContents.on('will-navigate', (event, target) => {
-      if (!allowedNavigation(target, id)) event.preventDefault();
+      if (!allowedNavigation(target, id)) { event.preventDefault(); openExternalUrl(target); }
     });
     view.webContents.on('did-start-loading', () => publishSessionStatus(id, 'loading', 'Carregando WhatsApp Web…'));
     view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); try { await view.webContents.executeJavaScript(`(values=>{ for(const [k,v] of Object.entries(values)){ try{ localStorage.setItem(k,v); }catch{} } return true; })(${JSON.stringify(snapshot)})`); } catch {} } void inspectWhatsAppStatus(id, view); });
