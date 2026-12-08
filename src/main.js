@@ -11,7 +11,8 @@ const { Worker } = require('node:worker_threads');
 const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
-const { recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut } = require('./session-health');
+const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
+const { recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -75,6 +76,7 @@ let viewLayout = { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3, gap
 let chromeLayout = { sidebarCollapsed: false, topbarCollapsed: false, workspaceToolsCollapsed: false, focusMode: false };
 let tray = null;
 let forceQuit = false;
+let appQuitting = false;
 let appPreferences = { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, autoSuspendAfterMinutes: 0, memoryLimitMb: 1536, lockAfterMinutes: 0, restoreSessionsOnLaunch: false, updateFeed: '' };
 let memoryGuardTimer = null;
 let idleGuardTimer = null;
@@ -208,7 +210,7 @@ function updateUnreadBadge() {
       const icon = total ? nativeImage.createFromBuffer(makeIconPng(total)) : nativeImage.createEmpty();
       try { mainWindow.setOverlayIcon(total ? icon : null, total ? `${total} mensagem(ns) não lida(s)` : ''); } catch {}
     }
-    mainWindow.setTitle(total ? `Painel Multi-sessão · ${total} não lidas` : 'Painel Multi-sessão');
+    mainWindow.setTitle(total ? `Painel Multi-sessão · ${total} ${total === 1 ? 'não lida' : 'não lidas'}` : 'Painel Multi-sessão');
   }
   if (tray) {
     tray.setToolTip(total ? `Painel Multi-sessão · ${total} mensagem(ns) não lida(s)` : 'Painel Multi-sessão');
@@ -218,6 +220,16 @@ function updateUnreadBadge() {
 }
 function refreshTrayMenu() {
   if (!tray) return;
+  // Com o painel bloqueado, a bandeja não expõe nomes de perfis nem contagem
+  // de lembretes (Fase 3, A-02): só abrir o painel e sair.
+  if (mainProcessLocked) {
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Abrir painel', click: showMainWindow },
+      { type: 'separator' },
+      { label: 'Sair completamente', click: () => { forceQuit = true; app.quit(); } }
+    ]));
+    return;
+  }
   const profiles = readAccounts();
   const floatingReminderCount=(Array.isArray(vaultMemory.reminders)?vaultMemory.reminders:[]).filter(item=>!item.completed).length;
   const template = [
@@ -261,6 +273,28 @@ function updatePreferences(patch) {
   const saved = writeAppPreferences(); applyPowerPreference(); refreshTrayMenu();
   if (!saved) return { ok: false, reason: 'save_failed' };
   return { ok: true, preferences: { ...appPreferences } };
+}
+// Aplica as preferências vindas de um backup (Fase 4, M-02). Diferente de
+// `updatePreferences`, não rejeita o lote inteiro por um campo inválido:
+// os valores já passaram por `cleanAppPreferences`, e o
+// `startWithWindows` que não pode ser aplicado nesta máquina é ignorado
+// (mantém o valor atual) em vez de abortar a restauração.
+function applyRestoredPreferences(prefs) {
+  if (!prefs || typeof prefs !== 'object') return { ok: true, skipped: true };
+  const next = { ...appPreferences };
+  for (const key of ['closeToTray', 'preventSleep', 'autoSuspendInactive', 'restoreSessionsOnLaunch']) if (Object.hasOwn(prefs, key)) next[key] = Boolean(prefs[key]);
+  if (Object.hasOwn(prefs, 'startWithWindows')) {
+    if (prefs.startWithWindows && (process.platform !== 'win32' || !app.isPackaged)) { /* mantém o valor atual */ }
+    else next.startWithWindows = Boolean(prefs.startWithWindows);
+  }
+  if (Object.hasOwn(prefs, 'autoSuspendAfterMinutes')) next.autoSuspendAfterMinutes = prefs.autoSuspendAfterMinutes;
+  if (Object.hasOwn(prefs, 'lockAfterMinutes')) next.lockAfterMinutes = prefs.lockAfterMinutes;
+  if (Object.hasOwn(prefs, 'memoryLimitMb')) next.memoryLimitMb = prefs.memoryLimitMb;
+  if (Object.hasOwn(prefs, 'updateFeed')) next.updateFeed = prefs.updateFeed;
+  if (Object.hasOwn(prefs, 'memoryPolicyVersion')) next.memoryPolicyVersion = prefs.memoryPolicyVersion;
+  appPreferences = next;
+  const saved = writeAppPreferences(); applyPowerPreference(); refreshTrayMenu();
+  return saved ? { ok: true } : { ok: false, reason: 'save_failed' };
 }
 function updaterSupported() {
   if (!app.isPackaged || process.platform !== 'win32' || process.env.PORTABLE_EXECUTABLE_DIR) return false;
@@ -311,8 +345,29 @@ function writeAccounts(accounts) {
   accountsWriteTimer = setTimeout(() => { accountsWriteTimer = null; void flushAccountsWrites(); }, 120);
   return true;
 }
+// Escrita síncrona e atômica de accounts.json, usada pela restauração
+// (A-04): o caminho com debounce não dá sinal de sucesso/falha, e a
+// restauração precisa saber se a escrita aconteceu antes de prosseguir.
+function writeAccountsNow(accounts) {
+  accountsCache = Array.isArray(accounts) ? accounts : [];
+  accountsWritePending = null;
+  clearTimeout(accountsWriteTimer);
+  accountsWriteTimer = null;
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const target = dataPath('accounts.json'), tmp = `${target}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(accountsCache, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch { return false; }
+}
 
 function blockedWhileLocked() { return mainProcessLocked ? { ok: false, reason: 'app_locked' } : null; }
+
+// Gate central (Fase 3, A-02): envolve handlers IPC que leem ou alteram estado.
+// Uso: ipcMain.handle('canal', withLockGate((event, ...) => ...)). Sem ele, um
+// handler novo pode voltar a expor dados com o painel bloqueado.
+function withLockGate(fn) { return (...args) => blockedWhileLocked() || fn(...args); }
 
 function runBackupWorker(operation, payload) {
   return new Promise((resolve, reject) => {
@@ -448,22 +503,7 @@ async function inspectWhatsAppStatus(accountId, view) {
   const startedAt = Date.now();
   if (sessionStatuses.get(accountId)?.state === 'error') return;
   try {
-    const detected = await view.webContents.executeJavaScript(`(() => {
-      const text = (document.body?.innerText || '').slice(0, 3000).toLowerCase();
-      const qrText = /(scan to log in|scan the qr|scan qr code|link with phone number|escaneie o qr|escaneie o código qr|ler o qr|vincular com número)/i.test(text);
-      const qrCanvas = [...document.querySelectorAll('canvas')].some((canvas) => { const r = canvas.getBoundingClientRect(); return r.width >= 100 && r.height >= 100; });
-      const visible = (element) => { if (!element) return false; const r = element.getBoundingClientRect(); const s = getComputedStyle(element); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
-      const chatList = [...document.querySelectorAll('[data-testid="chat-list"], #pane-side, [aria-label*="chat list" i]')].some(visible);
-      const received = document.querySelectorAll('[data-testid="msg-container"] .message-in, .message-in').length;
-      const sent = document.querySelectorAll('[data-testid="msg-container"] .message-out, .message-out').length;
-      const unreadChats = [...document.querySelectorAll('[data-testid="cell-frame-container"], [role="listitem"]')].map((row) => {
-        const unread = row.querySelector('[aria-label*="unread" i], [data-testid*="unread" i], span[title^="Unread" i]');
-        if (!unread) return null;
-        const texts = [...row.querySelectorAll('span[dir="auto"], span[title], div[dir="auto"]')].map((node) => (node.getAttribute('title') || node.textContent || '').trim()).filter(Boolean);
-        return { contact: texts[0] || 'Conversa WhatsApp', message: texts.slice(-1)[0] || 'Nova mensagem recebida', unread: unread.getAttribute('aria-label') || unread.textContent || 'não lida' };
-      }).filter(Boolean).slice(0, 5);
-      return { qr: qrCanvas && qrText, chatList, messageStats: { received, sent }, unreadChats };
-    })()`);
+    const detected = await view.webContents.executeJavaScript(buildWhatsAppHealthCheckScript());
     sessionResponseTimes.set(accountId, Date.now() - startedAt);
     if (detected?.messageStats) updateMessageStats(accountId, detected.messageStats);
     if (Array.isArray(detected?.unreadChats)) {
@@ -486,9 +526,17 @@ async function inspectWhatsAppStatus(accountId, view) {
         }
       }
     }
-    if (detected?.qr) publishSessionStatus(accountId, 'qr', 'QR disponível; escaneie com o WhatsApp do celular', true);
-    else if (detected?.chatList) publishSessionStatus(accountId, 'connected', 'Lista de conversas visível nesta sessão');
-    else publishSessionStatus(accountId, 'ready', 'WhatsApp Web carregado; confira se há QR ou se o login já está ativo');
+    const healthState = decideWhatsAppHealth(detected);
+    if (healthState === 'qr') publishSessionStatus(accountId, 'qr', 'QR disponível; escaneie com o WhatsApp do celular', true);
+    else if (healthState === 'connected') publishSessionStatus(accountId, 'connected', 'Lista de conversas visível nesta sessão');
+    else {
+      // Nenhum seletor casou e não há QR: registrar antes de publicar
+      // "ready", para o "ready" silencioso não esconder uma mudança de
+      // DOM do WhatsApp Web (o polling de 7 s e o backoff de 5 tentativas
+      // continuam os mesmos).
+      logger.warn('session_health_no_match', { accountId, matched: { qr: Boolean(detected?.qr), chatList: Boolean(detected?.chatList), received: Number(detected?.messageStats?.received) || 0, sent: Number(detected?.messageStats?.sent) || 0 } });
+      publishSessionStatus(accountId, 'ready', 'WhatsApp Web carregado; confira se há QR ou se o login já está ativo');
+    }
   } catch (error) {
     logger.warn('session_health_check_failed', { accountId, error: error?.message || String(error) });
     publishSessionStatus(accountId, 'error', 'A sessão não respondeu ao health check; reconexão controlada agendada', true);
@@ -856,7 +904,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       if (!allowedNavigation(target, id)) { event.preventDefault(); openExternalUrl(target); }
     });
     view.webContents.on('did-start-loading', () => publishSessionStatus(id, 'loading', 'Carregando WhatsApp Web…'));
-    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); try { await view.webContents.executeJavaScript(`(values=>{ for(const [k,v] of Object.entries(values)){ try{ localStorage.setItem(k,v); }catch{} } return true; })(${JSON.stringify(snapshot)})`); } catch {} } void inspectWhatsAppStatus(id, view); });
+    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); await applySessionStorageSnapshot(view.webContents, snapshot); } void inspectWhatsAppStatus(id, view); });
     view.webContents.on('page-title-updated', (_event, title) => {
       touchSessionActivity(id);
       const count = parseTitleUnread(title);
@@ -918,12 +966,20 @@ async function openConversationByPhone(accountId, phoneValue) {
   return { ...(await openWhatsAppView(account.id, url)), phone };
 }
 async function restoreSavedSessions() {
-  if (!appPreferences.restoreSessionsOnLaunch || appPreferences.autoSuspendInactive) return;
-  for (const account of readAccounts()) {
-    const result = await openWhatsAppView(account.id, WA_URL, false);
-    if (!result.ok) console.warn(`Não foi possível restaurar a sessão ${account.id}: ${result.reason}`);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  if (!appPreferences.restoreSessionsOnLaunch) return { ok: false, reason: 'restore_disabled', restored: [], failed: [] };
+  if (appPreferences.autoSuspendInactive) {
+    // B-06: antes retornava silenciosamente; agora registra e devolve o
+    // motivo, para o usuário saber por que nada foi restaurado.
+    logger.warn('restore_saved_sessions_blocked', { reason: 'auto_suspend_active', accounts: readAccounts().length });
+    return { ok: false, reason: 'auto_suspend_active', restored: [], failed: [] };
   }
+  // B-06: concorrência limitada a 3 aberturas por vez em vez de sequencial
+  // com 500 ms por conta (32 contas ≈ 16 s+). openWhatsAppView(id, WA_URL,
+  // false) restaura sem exibir, então o limite de 8 visíveis
+  // (MAX_VISIBLE_SESSIONS) não é o gargalo; o limite é de abertura simultânea.
+  const summary = await restoreSessionsInBatches(readAccounts(), (account) => openWhatsAppView(account.id, WA_URL, false), 3);
+  for (const failure of summary.failed) console.warn(`Não foi possível restaurar a sessão ${failure.id}: ${failure.reason}`);
+  return summary;
 }
 async function findManifestFolder(folder, depth = 0) {
   try {
@@ -1260,75 +1316,9 @@ function applyLayout(payload = {}, save = true) {
   updateViewBounds();
   return { ok: true, layout: { ...viewLayout } };
 }
-function cleanBackupResponses(input) {
-  if (!Array.isArray(input)) return [];
-  return input.slice(0, 200).filter((item) => item && typeof item === 'object').map((item) => ({
-    id: String(item.id || crypto.randomUUID()).slice(0, 80), title: String(item.title || '').slice(0, 100),
-    category: String(item.category || 'Geral').slice(0, 40), body: String(item.body || '').slice(0, 4000),
-    approved: Boolean(item.approved), accountId: typeof item.accountId === 'string' ? item.accountId.slice(0, 80) : '', updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 40) : new Date().toISOString()
-  })).filter((item) => item.title && item.body);
-}
-function cleanBackupReminders(input) {
-  if (!Array.isArray(input)) return [];
-  return input.slice(0, 500).filter((item) => item && typeof item === 'object').map((item) => ({
-    id: String(item.id || crypto.randomUUID()).slice(0, 80), title: String(item.title || '').slice(0, 120),
-    type: ['follow-up','ligacao','retorno','cotacao','proposta','documentacao','tarefa'].includes(item.type) ? item.type : 'retorno',
-    priority: ['baixa','normal','alta','urgente'].includes(item.priority) ? item.priority : 'normal',
-    note: String(item.note || '').slice(0, 500), at: String(item.at || '').slice(0, 40),
-    accountId: typeof item.accountId === 'string' ? item.accountId.slice(0, 80) : '',
-    completed: Boolean(item.completed), completedAt: typeof item.completedAt === 'string' ? item.completedAt.slice(0, 40) : null, paused: Boolean(item.paused),
-    remainingMs: Number.isFinite(item.remainingMs) ? Math.max(0, Math.min(item.remainingMs, 3155760000000)) : null,
-    notifiedAt: typeof item.notifiedAt === 'string' ? item.notifiedAt.slice(0, 40) : null
-  })).filter((item) => item.title && Number.isFinite(Date.parse(item.at)));
-}
-function cleanBackupActivity(input) {
-  if (!Array.isArray(input)) return [];
-  return input.slice(0, 500).filter((item) => item && typeof item === 'object').map((item) => ({
-    id: String(item.id || crypto.randomUUID()).slice(0, 80), title: String(item.title || '').slice(0, 120),
-    detail: String(item.detail || '').slice(0, 500), at: String(item.at || '').slice(0, 40)
-  })).filter((item) => item.title);
-}
-function cleanBackupLeads(input) {
-  if (!Array.isArray(input)) return [];
-  const checklistKeys = ['rg', 'cpf', 'addressProof', 'cnpjMei', 'dependents', 'healthProcess'];
-  return input.slice(0, 500).filter((item) => item && typeof item === 'object').map((item) => ({
-    id: String(item.id || crypto.randomUUID()).slice(0, 80), name: String(item.name || '').trim().slice(0, 120),
-    phone: String(item.phone || '').trim().slice(0, 40), email: String(item.email || '').trim().slice(0, 160),
-    cpf: String(item.cpf || '').trim().slice(0, 20), cnpj: String(item.cnpj || '').trim().slice(0, 20),
-    company: String(item.company || '').trim().slice(0, 140), cep: String(item.cep || '').trim().slice(0, 12),
-    street: String(item.street || '').trim().slice(0, 180), number: String(item.number || '').trim().slice(0, 30),
-    complement: String(item.complement || '').trim().slice(0, 100), neighborhood: String(item.neighborhood || '').trim().slice(0, 100),
-    city: String(item.city || '').trim().slice(0, 100), state: String(item.state || '').trim().slice(0, 2).toUpperCase(),
-    stage: ['Novo', 'Em contato', 'Em negociação', 'Aguardando documentos', 'Concluído', 'Sem interesse'].includes(item.stage) ? item.stage : 'Novo',
-    notes: String(item.notes || '').trim().slice(0, 1500),
-    checklist: Object.fromEntries(checklistKeys.map((key) => [key, Boolean(item.checklist?.[key])])),
-    calls: Array.isArray(item.calls) ? item.calls.slice(-100).map((call) => ({
-      id: String(call.id || crypto.randomUUID()).slice(0, 80), at: String(call.at || '').slice(0, 40),
-      durationMinutes: Math.max(0, Math.min(1440, Number(call.durationMinutes) || 0)),
-      result: String(call.result || '').slice(0, 60), nextAction: String(call.nextAction || '').slice(0, 300), note: String(call.note || '').slice(0, 500)
-    })) : [],
-    createdAt: String(item.createdAt || new Date().toISOString()).slice(0, 40), updatedAt: String(item.updatedAt || new Date().toISOString()).slice(0, 40)
-  })).filter((item) => item.name);
-}
-function cleanProductivityItems(input, limit = 500) {
-  if (!Array.isArray(input)) return [];
-  return input.slice(0, limit).filter((item) => item && typeof item === 'object').map((item) => {
-    const out = {};
-    for (const [key, value] of Object.entries(item).slice(0, 24)) {
-      if (typeof value === 'string') out[key] = value.slice(0, 600);
-      else if (typeof value === 'number' || typeof value === 'boolean' || value === null) out[key] = value;
-    }
-    return out;
-  });
-}
-function cleanBackupNotes(input) {
-  if (!Array.isArray(input)) return [];
-  return input.slice(0, 100).filter((item) => item && typeof item === 'object').map((item) => ({
-    id: String(item.id || crypto.randomUUID()).slice(0, 80), title: String(item.title || '').trim().slice(0, 120),
-    body: String(item.body || '').slice(0, 10000), color: ['yellow', 'pink', 'blue', 'green'].includes(item.color) ? item.color : 'yellow',
-    updatedAt: String(item.updatedAt || new Date().toISOString()).slice(0, 40)
-  })).filter((item) => item.title);
-}
+// Os limpadores do cofre/backup vivem em `src/backup-format.js` (Fase 4):
+// a restauração precisa deles para validar tudo antes de escrever, e os
+// testes precisam deles sem o Electron.
 async function exportWhatsAppSessionCookies() {
   const output = [];
   for (const account of readAccounts()) {
@@ -1340,66 +1330,183 @@ async function exportWhatsAppSessionCookies() {
   return output;
 }
 async function restoreWhatsAppSessionCookies(entries) {
-  if (!Array.isArray(entries)) return;
-  for (const group of entries.slice(0, MAX_ACCOUNTS)) {
+  // M-03: só domínios whatsapp.com / *.whatsapp.com são aceitos (allowlist
+  // em `cleanCookieGroups`, src/backup-format.js). Cookies de outros
+  // domínios são rejeitados e contados, nunca gravados.
+  const { groups, rejected: rejectedByFormat } = cleanCookieGroups(entries);
+  let restored = 0, rejected = rejectedByFormat;
+  for (const group of groups) {
     const account = readAccounts().find((item) => item.id === group.accountId);
-    if (!account || !Array.isArray(group.cookies)) continue;
+    if (!account) { rejected += group.cookies.length; continue; }
     const accountSession = getAccountSession(account.id);
-    for (const cookie of group.cookies.slice(0, 80)) {
-      if (!cookie?.name || typeof cookie.value !== 'string' || !cookie.domain) continue;
-      const domain = String(cookie.domain).replace(/^\./, '');
-      await accountSession.cookies.set({ url: `https://${domain}${cookie.path || '/'}`, name: String(cookie.name).slice(0, 180), value: cookie.value.slice(0, 4096), domain: cookie.domain, path: cookie.path || '/', secure: cookie.secure !== false, httpOnly: Boolean(cookie.httpOnly), expirationDate: Number.isFinite(cookie.expirationDate) ? cookie.expirationDate : undefined, sameSite: ['unspecified', 'no_restriction', 'lax', 'strict'].includes(cookie.sameSite) ? cookie.sameSite : 'lax' }).catch(() => {});
+    for (const cookie of group.cookies) {
+      try {
+        await accountSession.cookies.set({ url: `https://${String(cookie.domain).replace(/^\./, '')}${cookie.path || '/'}`, name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path || '/', secure: cookie.secure !== false, httpOnly: Boolean(cookie.httpOnly), expirationDate: cookie.expirationDate, sameSite: cookie.sameSite });
+        restored++;
+      } catch { rejected++; }
     }
   }
+  return { restored, rejected };
+}
+
+// Script de despejo do armazenamento do WhatsApp Web (A-05). Devolve o
+// localStorage e o CONTEÚDO do IndexedDB (stores e registros, com cotas
+// por store/registro); registros não serializáveis em JSON ou grandes
+// demais são contados em `skipped` e nunca quebram o despejo. O corte
+// final por tamanho (1 MB por conta) é aplicado em `cleanSessionStorageEntry`.
+const DUMP_WHATSAPP_STORAGE_SCRIPT = `(async()=>{
+  const localStorage = Object.fromEntries(Object.keys(window.localStorage||{}).slice(0,200).map(k=>[k,String(window.localStorage.getItem(k)||'').slice(0,10000)]));
+  const indexedDb = [];
+  if (window.indexedDB && indexedDB.databases) {
+    let databases = [];
+    try { databases = await indexedDB.databases(); } catch {}
+    for (const info of databases.slice(0,20)) {
+      const name = String(info.name||'').slice(0,160);
+      if (!name) continue;
+      const entry = { name, version: Number(info.version)||1, stores: [], truncated: false };
+      let database = null;
+      try {
+        database = await new Promise((resolve, reject) => { const request = indexedDB.open(name); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(new Error('open_failed')); });
+        for (const storeName of Array.from(database.objectStoreNames).slice(0,50)) {
+          const store = { name: storeName, records: [], truncated: false, skipped: 0 };
+          try {
+            const [keys, values] = await Promise.all([
+              new Promise((resolve, reject) => { const request = database.transaction(storeName, 'readonly').objectStore(storeName).getAllKeys(null, 501); request.onsuccess = () => resolve(request.result || []); request.onerror = () => reject(new Error('keys_failed')); }),
+              new Promise((resolve, reject) => { const request = database.transaction(storeName, 'readonly').objectStore(storeName).getAll(null, 500); request.onsuccess = () => resolve(request.result || []); request.onerror = () => reject(new Error('get_failed')); })
+            ]);
+            for (let i = 0; i < Math.min(keys.length, 500); i++) {
+              let serialized;
+              try { serialized = JSON.parse(JSON.stringify(values[i])); } catch { store.skipped++; continue; }
+              const text = JSON.stringify(serialized);
+              if (text === undefined || text.length > 100000) { store.skipped++; continue; }
+              let key = null;
+              try { key = JSON.parse(JSON.stringify(keys[i])); } catch { key = null; }
+              store.records.push({ key, value: serialized });
+            }
+            if (keys.length > 500) store.truncated = true;
+          } catch { store.skipped++; }
+          entry.stores.push(store);
+        }
+      } catch { entry.truncated = true; }
+      finally { try { database && database.close(); } catch {} }
+      indexedDb.push(entry);
+    }
+  }
+  return { localStorage, indexedDb };
+})()`;
+
+// Script de restauração do armazenamento (A-05). Aplica o localStorage e
+// os registros do IndexedDB SOMENTE nos stores que já existem no banco
+// atual (não cria stores nem bancos: isso exigiria bump de versão no
+// meio de uma sessão ao vivo). Tudo é best-effort, por registro, com
+// contagem de aplicados/ignorados — nunca quebra a restauração.
+const RESTORE_WHATSAPP_STORAGE_SCRIPT = `(async (snapshot) => {
+  let localApplied = 0, localSkipped = 0, idbApplied = 0, idbSkipped = 0;
+  for (const [key, value] of Object.entries(snapshot.localStorage || {})) { try { localStorage.setItem(key, value); localApplied++; } catch { localSkipped++; } }
+  for (const db of snapshot.indexedDb || []) {
+    let database = null;
+    try { database = await new Promise((resolve, reject) => { const request = indexedDB.open(db.name); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(new Error('open_failed')); }); }
+    catch { idbSkipped += (db.stores || []).reduce((n, s) => n + (s.records || []).length, 0); continue; }
+    try {
+      for (const store of db.stores || []) {
+        if (!database.objectStoreNames.contains(store.name)) { idbSkipped += (store.records || []).length; continue; }
+        for (const record of store.records || []) {
+          try {
+            await new Promise((resolve, reject) => {
+              const tx = database.transaction(store.name, 'readwrite');
+              const objectStore = tx.objectStore(store.name);
+              const useKey = (objectStore.keyPath === null || objectStore.keyPath === undefined) && record.key !== null && record.key !== undefined;
+              const request = useKey ? objectStore.put(record.value, record.key) : objectStore.put(record.value);
+              request.onsuccess = () => resolve();
+              request.onerror = () => reject(new Error('put_failed'));
+            });
+            idbApplied++;
+          } catch { idbSkipped++; }
+        }
+      }
+    } finally { try { database.close(); } catch {} }
+  }
+  return { localApplied, localSkipped, idbApplied, idbSkipped };
+})`;
+async function applySessionStorageSnapshot(webContents, snapshot) {
+  if (!webContents || webContents.isDestroyed()) return { localApplied: 0, localSkipped: 0, idbApplied: 0, idbSkipped: 0 };
+  try {
+    const result = await webContents.executeJavaScript(`(${RESTORE_WHATSAPP_STORAGE_SCRIPT})(${JSON.stringify(snapshot)})`);
+    return { localApplied: Number(result?.localApplied) || 0, localSkipped: Number(result?.localSkipped) || 0, idbApplied: Number(result?.idbApplied) || 0, idbSkipped: Number(result?.idbSkipped) || 0 };
+  } catch { return { localApplied: 0, localSkipped: 0, idbApplied: 0, idbSkipped: 0 }; }
+}
+// Captura o armazenamento de uma conta SUSPENSA (A-05). Não há API pública
+// do Electron para ler localStorage/IndexedDB de uma partição sem carregar
+// a origem numa view, então abre-se uma WebContentsView oculta e temporária
+// com a partição da conta, carrega-se o WhatsApp Web, despeja-se o
+// armazenamento e destrói-se a view. Efeitos colaterais conhecidos: a
+// sessão aparece brevemente online e o celular pode exibir a notificação
+// "WhatsApp Web está ativo no momento" — por isso só se captura quando a
+// conta tem cookies (login plausível) e com orçamento global de tempo.
+// Sem cookies não há login a preservar e a captura é pulada.
+async function captureSuspendedSessionStorage(accountId) {
+  let cookies = [];
+  try { cookies = await getAccountSession(accountId).cookies.get({ url: WA_URL }); } catch {}
+  if (!cookies.length) return { empty: true, reason: 'no-cookies' };
+  const view = new WebContentsView({
+    webPreferences: { session: getAccountSession(accountId), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false }
+  });
+  try {
+    view.webContents.setUserAgent(waUserAgent);
+    const loading = view.webContents.loadURL(WA_URL);
+    loading.catch(() => {});
+    await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, 20000))]);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (view.webContents.isDestroyed()) return null;
+    return await view.webContents.executeJavaScript(DUMP_WHATSAPP_STORAGE_SCRIPT);
+  } catch { return null; }
+  finally { try { view.webContents.destroy(); } catch {} }
 }
 
 async function exportWhatsAppStorageSnapshots() {
   const output = [];
+  const startedAt = Date.now();
+  const SUSPENDED_CAPTURE_BUDGET_MS = 120000;
   for (const account of readAccounts()) {
     const view = waViews.get(account.id);
-    if (!view || view.webContents.isDestroyed()) { output.push({ accountId: account.id, localStorage: {}, indexedDb: [] }); continue; }
+    if (view && !view.webContents.isDestroyed()) {
+      try {
+        const raw = await view.webContents.executeJavaScript(DUMP_WHATSAPP_STORAGE_SCRIPT);
+        output.push({ ...cleanSessionStorageEntry({ accountId: account.id, ...raw }), capture: 'active' });
+      } catch { output.push({ accountId: account.id, localStorage: {}, indexedDb: [], truncated: false, capture: 'failed' }); }
+      continue;
+    }
+    // Sessão suspensa/sem view: tenta a captura temporária (A-05).
+    if (Date.now() - startedAt > SUSPENDED_CAPTURE_BUDGET_MS) { output.push({ accountId: account.id, localStorage: {}, indexedDb: [], truncated: false, capture: 'skipped-budget' }); continue; }
     try {
-      const snapshot = await view.webContents.executeJavaScript(`(async()=>{
-        const localStorage = Object.fromEntries(Object.keys(window.localStorage||{}).slice(0,200).map(k=>[k,String(localStorage.getItem(k)||'').slice(0,10000)]));
-        const indexedDb = [];
-        if (indexedDB.databases) for (const db of await indexedDB.databases()) indexedDb.push({name: String(db.name||'').slice(0,160), version: Number(db.version)||1});
-        return {localStorage,indexedDb};
-      })()`);
-      output.push({ accountId: account.id, ...snapshot });
-    } catch { output.push({ accountId: account.id, localStorage: {}, indexedDb: [] }); }
+      const captured = await captureSuspendedSessionStorage(account.id);
+      if (!captured) { output.push({ accountId: account.id, localStorage: {}, indexedDb: [], truncated: false, capture: 'failed' }); continue; }
+      if (captured.empty) { output.push({ accountId: account.id, localStorage: {}, indexedDb: [], truncated: false, capture: 'no-cookies' }); continue; }
+      output.push({ ...cleanSessionStorageEntry({ accountId: account.id, ...captured }), capture: 'suspended' });
+    } catch { output.push({ accountId: account.id, localStorage: {}, indexedDb: [], truncated: false, capture: 'failed' }); }
   }
   return output;
 }
 async function restoreWhatsAppStorageSnapshots(entries) {
-  if (!Array.isArray(entries)) return;
-  for (const item of entries.slice(0, MAX_ACCOUNTS)) {
+  const report = { localApplied: 0, localSkipped: 0, idbApplied: 0, idbSkipped: 0, queued: 0 };
+  if (!Array.isArray(entries)) return report;
+  for (const raw of entries.slice(0, MAX_ACCOUNTS)) {
+    const item = cleanSessionStorageEntry(raw);
+    if (!item) continue;
+    const snapshot = { localStorage: item.localStorage, indexedDb: item.indexedDb };
     const view = waViews.get(item.accountId);
-    if (!item?.localStorage || typeof item.localStorage !== 'object') continue;
-    const values = Object.fromEntries(Object.entries(item.localStorage).slice(0,200).map(([k,v])=>[String(k).slice(0,200),String(v).slice(0,10000)]));
-    if (!view || view.webContents.isDestroyed()) { pendingSessionStorageSnapshots.set(item.accountId, values); continue; }
-    try { await view.webContents.executeJavaScript(`(values=>{ for(const [k,v] of Object.entries(values)){ try{ localStorage.setItem(k,v); }catch{} } return true; })(${JSON.stringify(values)})`); } catch {}
+    if (!view || view.webContents.isDestroyed()) {
+      // Sem view aberta: o snapshot fica pendente e é aplicado no
+      // `did-finish-load` da próxima abertura da sessão (openWhatsAppView).
+      pendingSessionStorageSnapshots.set(item.accountId, snapshot);
+      report.queued++;
+      continue;
+    }
+    const applied = await applySessionStorageSnapshot(view.webContents, snapshot);
+    report.localApplied += applied.localApplied; report.localSkipped += applied.localSkipped;
+    report.idbApplied += applied.idbApplied; report.idbSkipped += applied.idbSkipped;
   }
-}
-function deriveBackupKey(passphrase, salt) {
-  return new Promise((resolve, reject) => crypto.scrypt(passphrase, salt, 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, key) => error ? reject(error) : resolve(key)));
-}
-async function encryptBackup(data, passphrase) {
-  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12), key = await deriveBackupKey(passphrase, salt);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
-  return { format: 'painel-multisessao-backup-encrypted', version: 1, kdf: 'scrypt-16384', cipher: 'aes-256-gcm', salt: salt.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64') };
-}
-async function decryptBackup(envelope, passphrase) {
-  if (envelope?.format !== 'painel-multisessao-backup-encrypted' || envelope.version !== 1 || envelope.kdf !== 'scrypt-16384' || envelope.cipher !== 'aes-256-gcm') throw new Error('invalid_backup');
-  const salt = Buffer.from(String(envelope.salt || ''), 'base64'), iv = Buffer.from(String(envelope.iv || ''), 'base64');
-  const tag = Buffer.from(String(envelope.tag || ''), 'base64'), ciphertext = Buffer.from(String(envelope.ciphertext || ''), 'base64');
-  if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16 || ciphertext.length > 5 * 1024 * 1024) throw new Error('invalid_backup');
-  const key = await deriveBackupKey(passphrase, salt), decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(tag);
-  let clear;
-  try { clear = Buffer.concat([decipher.update(ciphertext), decipher.final()]); }
-  catch { throw new Error('wrong_passphrase'); }
-  return JSON.parse(clear.toString('utf8'));
+  return report;
 }
 function floatingReminderPayload() {
   const all=cleanBackupReminders(Array.isArray(vaultMemory.reminders)?vaultMemory.reminders:[]).filter(item=>!item.completed).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
@@ -1428,6 +1535,9 @@ function createReminderFloaterWindow() {
   return reminderFloaterWindow;
 }
 function syncReminderFloater(forceShow=false) {
+  // Com o painel bloqueado, o floater não pode exibir títulos de lembretes
+  // nem receber dados (Fase 3, A-02).
+  if (mainProcessLocked) return;
   const data=floatingReminderPayload();
   if(!data.total){
     if(reminderFloaterWindow&&!reminderFloaterWindow.isDestroyed()){disposingReminderFloater=true;reminderFloaterWindow.destroy();reminderFloaterWindow=null;disposingReminderFloater=false;}
@@ -1442,6 +1552,18 @@ function syncReminderFloater(forceShow=false) {
   refreshTrayMenu();
 }
 function openReminderFloater() { reminderFloaterDismissed=false;syncReminderFloater(true); }
+// Esconde/destrói o floater ao engajar o bloqueio (Fase 3, A-02): os títulos
+// dos lembretes não podem ficar visíveis com o painel bloqueado.
+function hideReminderFloaterForLock() {
+  reminderFloaterDismissed = true;
+  if (reminderFloaterWindow && !reminderFloaterWindow.isDestroyed()) {
+    disposingReminderFloater = true;
+    try { reminderFloaterWindow.destroy(); } catch {}
+    reminderFloaterWindow = null;
+    disposingReminderFloater = false;
+  }
+  refreshTrayMenu();
+}
 function sendReminderCommandToMain(action,id,bringToFront=false) {
   if(!mainWindow||mainWindow.isDestroyed())createMainWindow();
   if(bringToFront)showMainWindow();
@@ -1464,6 +1586,9 @@ function createMainWindow() {
     show: false, backgroundColor: '#f3f6f8', title: 'Painel Multi-sessão',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
+  // Sem o menu padrão do Electron ("File Edit View Window") na janela principal (B-02).
+  mainWindow.setMenu(null);
+  mainWindow.setMenuBarVisibility(false);
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   mainWindow.once('ready-to-show', () => { mainWindow.show(); updateUnreadBadge(); });
   mainWindow.on('resize', updateViewBounds);
@@ -1480,22 +1605,24 @@ function createMainWindow() {
   mainWindow.on('focus', updateUnreadBadge);
 }
 
-ipcMain.handle('app:status', () => ({ version: app.getVersion(), secureStorageAvailable: secureStoreAvailable(), localOnly: true, waUserAgent, chromeVersion, viewLayout: { ...viewLayout }, chromeLayout: { ...chromeLayout }, singleInstanceLock: hasSingleInstanceLock, systemTheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' }));
-ipcMain.handle('google:status', () => googleCalendar.status());
-ipcMain.handle('google:configure', (_event, clientId, clientSecret) => googleCalendar.configure(clientId, clientSecret));
-ipcMain.handle('google:connect', () => googleCalendar.connect());
-ipcMain.handle('google:calendars', () => googleCalendar.calendars());
-ipcMain.handle('google:select-calendar', (_event, id, name) => googleCalendar.selectCalendar(id, name));
-ipcMain.handle('google:disconnect', () => googleCalendar.disconnect());
-ipcMain.handle('google:sync', (_event, item, kind, operation) => googleCalendar.sync(item, kind, operation));
-ipcMain.handle('google:flush', () => googleCalendar.flushQueue());
-ipcMain.handle('google:pull', () => googleCalendar.pull());
+ipcMain.handle('app:status', () => ({ version: app.getVersion(), secureStorageAvailable: secureStoreAvailable(), localOnly: true, waUserAgent, chromeVersion, maxAccounts: MAX_ACCOUNTS, maxVisibleSessions: MAX_VISIBLE_SESSIONS, viewLayout: { ...viewLayout }, chromeLayout: { ...chromeLayout }, singleInstanceLock: hasSingleInstanceLock, systemTheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' }));
+ipcMain.handle('google:status', withLockGate(() => googleCalendar.status()));
+ipcMain.handle('google:configure', withLockGate((_event, clientId, clientSecret) => googleCalendar.configure(clientId, clientSecret)));
+ipcMain.handle('google:connect', withLockGate(() => googleCalendar.connect()));
+ipcMain.handle('google:calendars', withLockGate(() => googleCalendar.calendars()));
+ipcMain.handle('google:select-calendar', withLockGate((_event, id, name) => googleCalendar.selectCalendar(id, name)));
+ipcMain.handle('google:disconnect', withLockGate(() => googleCalendar.disconnect()));
+ipcMain.handle('google:sync', withLockGate((_event, item, kind, operation) => googleCalendar.sync(item, kind, operation)));
+ipcMain.handle('google:flush', withLockGate(() => googleCalendar.flushQueue()));
+ipcMain.handle('google:pull', withLockGate(() => googleCalendar.pull()));
 ipcMain.handle('lock:status', () => appLock.status());
-ipcMain.handle('lock:engage', () => { mainProcessLocked = true; hideAllViews({ suspend: true }); return { ok: true }; });
-ipcMain.handle('lock:configure', (_event, password) => appLock.configure(password));
+ipcMain.handle('lock:engage', () => { mainProcessLocked = true; hideAllViews({ suspend: true }); hideReminderFloaterForLock(); return { ok: true }; });
+// Configurar (ou desativar) a senha com o painel bloqueado permitiria trocar
+// a senha sem conhecer a atual — por isso o bloqueio barra configure (A-02).
+ipcMain.handle('lock:configure', (_event, password) => blockedWhileLocked() || appLock.configure(password));
 ipcMain.handle('lock:verify', (_event, password) => { const result = appLock.verify(password); if (result.ok) mainProcessLocked = false; return result; });
-ipcMain.handle('app:preferences:load', () => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() }));
-ipcMain.handle('app:preferences:update', (_event, patch) => updatePreferences(patch && typeof patch === 'object' ? patch : {}));
+ipcMain.handle('app:preferences:load', withLockGate(() => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() })));
+ipcMain.handle('app:preferences:update', withLockGate((_event, patch) => updatePreferences(patch && typeof patch === 'object' ? patch : {})));
 ipcMain.handle('media:system-status', () => getSystemMediaAccessStatus());
 ipcMain.handle('theme:set', (_event, value) => { const theme = value === 'dark' || value === 'light' ? value : 'system'; nativeTheme.themeSource = theme; return { ok: true, theme }; });
 ipcMain.handle('app:metrics', () => {
@@ -1506,11 +1633,25 @@ ipcMain.handle('app:metrics', () => {
 ipcMain.handle('app:memory', () => {
   const metrics = app.getAppMetrics();
   const total = metrics.reduce((sum, item) => sum + (Number(item.memory?.workingSetSize) || 0), 0);
-  return { totalMb: Math.round(total / 1024), processCount: metrics.length, processes: metrics.map((item) => ({ type: item.type, memoryMb: Math.round((Number(item.memory?.workingSetSize) || 0) / 1024) })) };
+  const processList = metrics.map((item) => ({ type: item.type, pid: item.pid, memoryMb: Math.round((Number(item.memory?.workingSetSize) || 0) / 1024) }));
+  // M-07: atribuição real por conta — pid do renderer de cada view ativa
+  // cruzado com as métricas do app. Contas sem view (suspensas) ficam null.
+  const viewPids = new Map();
+  for (const [accountId, view] of waViews) {
+    try {
+      if (!view || view.webContents.isDestroyed()) continue;
+      const pid = view.webContents.getProcessId();
+      if (Number.isFinite(pid) && pid > 0) viewPids.set(accountId, pid);
+    } catch {}
+  }
+  const memoryByAccount = {};
+  for (const account of readAccounts()) memoryByAccount[account.id] = null;
+  Object.assign(memoryByAccount, attributeMemoryByPid(processList, viewPids));
+  return { totalMb: Math.round(total / 1024), processCount: metrics.length, processes: processList, memoryByAccount };
 });
-ipcMain.handle('accounts:unread', () => Object.fromEntries(readAccounts().map((account) => [account.id, accountUnreadCounts.get(account.id) || 0])));
-ipcMain.handle('accounts:list', () => readAccounts());
-ipcMain.handle('accounts:reorder', (_event, requestedOrder) => {
+ipcMain.handle('accounts:unread', withLockGate(() => Object.fromEntries(readAccounts().map((account) => [account.id, accountUnreadCounts.get(account.id) || 0]))));
+ipcMain.handle('accounts:list', withLockGate(() => readAccounts()));
+ipcMain.handle('accounts:reorder', withLockGate((_event, requestedOrder) => {
   const accounts = readAccounts();
   if (!Array.isArray(requestedOrder) || requestedOrder.length !== accounts.length || requestedOrder.length > MAX_ACCOUNTS) return { ok: false, reason: 'invalid_order' };
   const ids = requestedOrder.map(normalizeId);
@@ -1522,24 +1663,23 @@ ipcMain.handle('accounts:reorder', (_event, requestedOrder) => {
   catch (error) { console.error('Falha ao salvar a ordem dos perfis:', error?.message || error); return { ok: false, reason: 'save_failed' }; }
   refreshTrayMenu();
   return { ok: true, accounts: reordered };
-});
-ipcMain.handle('accounts:restore-saved', () => blockedWhileLocked() || restoreSavedSessions());
-ipcMain.handle('accounts:statuses', () => Object.fromEntries(readAccounts().map((account) => [account.id, getSessionStatus(account.id)])));
-ipcMain.handle('accounts:metrics', () => Object.fromEntries(readAccounts().map((account) => [account.id, { ...getMessageStats(account.id), responseTimeMs: sessionResponseTimes.get(account.id) || null, active: waViews.has(account.id) }])));
-ipcMain.handle('accounts:recover', async (_event, accountId) => {
-  if (blockedWhileLocked()) return blockedWhileLocked();
+}));
+ipcMain.handle('accounts:restore-saved', withLockGate(() => restoreSavedSessions()));
+ipcMain.handle('accounts:statuses', withLockGate(() => Object.fromEntries(readAccounts().map((account) => [account.id, getSessionStatus(account.id)]))));
+ipcMain.handle('accounts:metrics', withLockGate(() => Object.fromEntries(readAccounts().map((account) => [account.id, { ...getMessageStats(account.id), responseTimeMs: sessionResponseTimes.get(account.id) || null, active: waViews.has(account.id) }]))));
+ipcMain.handle('accounts:recover', withLockGate(async (_event, accountId) => {
   const id = normalizeId(accountId);
   if (!readAccounts().some((item) => item.id === id)) return { ok: false, reason: 'account_not_found' };
   const prior = sessionRecoveryAttempts.get(id); if (prior?.timer) clearTimeout(prior.timer);
   sessionRecoveryAttempts.delete(id); publishSessionStatus(id, 'loading', 'Recuperação guiada iniciada');
   try { const result = await enqueueSessionRecovery(() => openWhatsAppView(id, WA_URL)); return { ok: Boolean(result?.ok !== false), status: getSessionStatus(id) }; }
   catch (error) { publishSessionStatus(id, 'error', `Falha na recuperação guiada: ${error.message}`, true); return { ok: false, reason: 'recovery_failed' }; }
-});
-ipcMain.handle('clipboard:write-text', (_event, value) => {
+}));
+ipcMain.handle('clipboard:write-text', withLockGate((_event, value) => {
   if (typeof value !== 'string' || value.length > 5000) return { ok: false, reason: 'invalid_text' };
   clipboard.writeText(value);
   return { ok: true };
-});
+}));
 ipcMain.handle('accounts:add', (_event, label) => {
   if (blockedWhileLocked()) return blockedWhileLocked();
   const cleanLabel = String(label || '').trim().slice(0, 60);
@@ -1571,6 +1711,7 @@ ipcMain.handle('accounts:update-profile', (_event, accountId, profile = {}) => {
   return { ok: true, account, accounts };
 });
 ipcMain.handle('accounts:mark-connected', (_event, accountId, connected) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const accounts = readAccounts();
   const account = accounts.find((item) => item.id === normalizeId(accountId));
   if (!account) return { ok: false, reason: 'account_not_found' };
@@ -1578,6 +1719,7 @@ ipcMain.handle('accounts:mark-connected', (_event, accountId, connected) => {
   return { ok: true, accounts };
 });
 ipcMain.handle('accounts:update-media-settings', (_event, accountId, value = {}) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const id = normalizeId(accountId);
   const accounts = readAccounts();
   const account = accounts.find((item) => item.id === id);
@@ -1606,11 +1748,12 @@ ipcMain.handle('accounts:update-media-settings', (_event, accountId, value = {})
   }
   return { ok: true, accounts: readAccounts(), reloaded, reloadFailed };
 });
-ipcMain.handle('accounts:open', (_event, accountId) => blockedWhileLocked() || openWhatsAppView(accountId));
-ipcMain.handle('accounts:open-phone', (_event, accountId, phone) => openConversationByPhone(accountId, phone));
-ipcMain.handle('accounts:suspend', (_event, accountId) => suspendWhatsAppView(accountId));
-ipcMain.handle('accounts:hide-all', () => hideAllViews());
+ipcMain.handle('accounts:open', withLockGate((_event, accountId) => openWhatsAppView(accountId)));
+ipcMain.handle('accounts:open-phone', withLockGate((_event, accountId, phone) => openConversationByPhone(accountId, phone)));
+ipcMain.handle('accounts:suspend', withLockGate((_event, accountId) => suspendWhatsAppView(accountId)));
+ipcMain.handle('accounts:hide-all', withLockGate(() => hideAllViews()));
 ipcMain.handle('layout:set-visible', async (_event, ids = []) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const known = new Set(readAccounts().map((account) => account.id));
   const clean = Array.isArray(ids) ? ids.map(normalizeId).filter((id) => id && known.has(id)).slice(0, MAX_VISIBLE_SESSIONS) : [];
   for (const id of clean) await openWhatsAppView(id, WA_URL, false);
@@ -1618,19 +1761,21 @@ ipcMain.handle('layout:set-visible', async (_event, ids = []) => {
   return { ok: true, accountIds: [...activeAccountIds] };
 });
 ipcMain.handle('layout:set-zoom', (_event, accountId, value) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const id = normalizeId(accountId); const zoom = Number(value);
   if (!id || !Number.isFinite(zoom)) return { ok: false, reason: 'invalid_zoom' };
   viewLayout.zoomByAccount = { ...(viewLayout.zoomByAccount || {}), [id]: Math.max(0.5, Math.min(2, Math.round(zoom * 100) / 100)) };
   const view = waViews.get(id); try { if (view && !view.webContents.isDestroyed()) view.webContents.setZoomFactor(viewLayout.zoomByAccount[id]); } catch {}
   persistLayout(); updateViewBounds(); return { ok: true, zoom: viewLayout.zoomByAccount[id], layout: { ...viewLayout } };
 });
-ipcMain.handle('layout:set-mode', (_event, mode) => {
+ipcMain.handle('layout:set-mode', withLockGate((_event, mode) => {
   const nextMode = ['mobile', 'columns'].includes(mode) ? mode : 'desktop';
   return applyLayout({ mode: nextMode, ...(nextMode === 'mobile' ? { width: 430, height: 680, x: 0.5, y: 0.3 } : {}) });
-});
-ipcMain.handle('layout:set-layout', (_event, layout) => applyLayout(layout, false));
-ipcMain.handle('layout:save', () => { persistLayout(); return { ok: true }; });
+}));
+ipcMain.handle('layout:set-layout', withLockGate((_event, layout) => applyLayout(layout, false)));
+ipcMain.handle('layout:save', () => { if (blockedWhileLocked()) return blockedWhileLocked(); persistLayout(); return { ok: true }; });
 ipcMain.handle('layout:set-chrome', (_event, layout = {}) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   chromeLayout = {
     sidebarCollapsed: Boolean(layout.sidebarCollapsed),
     topbarCollapsed: Boolean(layout.topbarCollapsed),
@@ -1641,6 +1786,7 @@ ipcMain.handle('layout:set-chrome', (_event, layout = {}) => {
   return { ok: true, layout: { ...chromeLayout } };
 });
 ipcMain.handle('accounts:remove', async (_event, accountId) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const id = normalizeId(accountId);
   const accounts = readAccounts();
   if (!accounts.some((item) => item.id === id)) return { ok: false, reason: 'account_not_found' };
@@ -1678,14 +1824,15 @@ ipcMain.handle('accounts:remove', async (_event, accountId) => {
   updateViewBounds(); updateUnreadBadge(); refreshTrayMenu();
   return { ok: true, accounts: readAccounts() };
 });
-ipcMain.handle('extensions:install', (_event, accountId) => blockedWhileLocked() || installExtension(normalizeId(accountId)));
-ipcMain.handle('extensions:discover', (_event, accountId) => discoverBrowserExtensions(normalizeId(accountId)));
-ipcMain.handle('extensions:import-discovered', (_event, accountId, token) => blockedWhileLocked() || importDiscoveredExtension(normalizeId(accountId), String(token || '').slice(0, 100)));
-ipcMain.handle('extensions:open-popup', (_event, accountId, extensionId) => blockedWhileLocked() || openExtensionPopup(normalizeId(accountId), String(extensionId || '').slice(0, 200)));
+ipcMain.handle('extensions:install', withLockGate((_event, accountId) => installExtension(normalizeId(accountId))));
+ipcMain.handle('extensions:discover', withLockGate((_event, accountId) => discoverBrowserExtensions(normalizeId(accountId))));
+ipcMain.handle('extensions:import-discovered', withLockGate((_event, accountId, token) => importDiscoveredExtension(normalizeId(accountId), String(token || '').slice(0, 100))));
+ipcMain.handle('extensions:open-popup', withLockGate((_event, accountId, extensionId) => openExtensionPopup(normalizeId(accountId), String(extensionId || '').slice(0, 200))));
 ipcMain.handle('extensions:close-popup', (_event, accountId) => { const id = normalizeId(accountId); closeExtensionPopup(id); activePopupAccountId = null; updateViewBounds(); return { ok: true }; });
 ipcMain.handle('extensions:close-active-popup', () => { if (activePopupAccountId) closeExtensionPopup(activePopupAccountId); activePopupAccountId = null; updateViewBounds(); return { ok: true }; });
-ipcMain.handle('extensions:remove', (_event, accountId, extensionId) => blockedWhileLocked() || removeExtension(normalizeId(accountId), String(extensionId || '').slice(0, 200)));
+ipcMain.handle('extensions:remove', withLockGate((_event, accountId, extensionId) => removeExtension(normalizeId(accountId), String(extensionId || '').slice(0, 200))));
 ipcMain.handle('vault:load', () => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
   const value = readVault(); if (value) vaultMemory = value;
   return {
     secureStorageAvailable: secureStoreAvailable(), canWrite: !['corrupt', 'unavailable'].includes(vaultState),
@@ -1723,7 +1870,7 @@ ipcMain.handle('vault:save', (_event, value) => {
   };
   return writeVault(safeValue);
 });
-ipcMain.handle('tools:lookup-cep', async (_event, value) => {
+ipcMain.handle('tools:lookup-cep', withLockGate(async (_event, value) => {
   const cep = String(value || '').replace(/\D/g, '');
   if (cep.length !== 8) return { ok: false, reason: 'invalid_cep' };
   try {
@@ -1733,23 +1880,23 @@ ipcMain.handle('tools:lookup-cep', async (_event, value) => {
     if (!data || data.erro) return { ok: false, reason: 'not_found' };
     return { ok: true, address: { logradouro: String(data.logradouro || '').slice(0, 180), complemento: String(data.complemento || '').slice(0, 100), bairro: String(data.bairro || '').slice(0, 100), localidade: String(data.localidade || '').slice(0, 100), uf: String(data.uf || '').slice(0, 2) } };
   } catch { return { ok: false, reason: 'service_unavailable' }; }
-});
-ipcMain.handle('tools:open-url', async (_event, value) => {
+}));
+ipcMain.handle('tools:open-url', withLockGate(async (_event, value) => {
   try { const target = new URL(String(value || '')); if (!['http:', 'https:'].includes(target.protocol)) return { ok: false, reason: 'invalid_url' }; await shell.openExternal(target.toString()); return { ok: true }; } catch { return { ok: false, reason: 'invalid_url' }; }
-});
-ipcMain.handle('tools:open-official-site', async (_event, siteId) => {
+}));
+ipcMain.handle('tools:open-official-site', withLockGate(async (_event, siteId) => {
   if (typeof siteId !== 'string' || !Object.hasOwn(OFFICIAL_SITE_URLS, siteId)) return { ok: false, reason: 'invalid_site' };
   try { await shell.openExternal(OFFICIAL_SITE_URLS[siteId]); return { ok: true }; }
   catch { return { ok: false, reason: 'open_failed' }; }
-});
-ipcMain.handle('tools:dial', async (_event, value) => {
+}));
+ipcMain.handle('tools:dial', withLockGate(async (_event, value) => {
   const number = String(value || '').replace(/\D/g, '');
   const national = number.startsWith('55') && [12, 13].includes(number.length) ? number.slice(2) : number;
   if (![10, 11].includes(national.length)) return { ok: false, reason: 'invalid_phone' };
   try { await shell.openExternal(`tel:+55${national}`); return { ok: true }; }
   catch { return { ok: false, reason: 'no_dialer' }; }
-});
-ipcMain.handle('tools:import-bookmarks', async () => {
+}));
+ipcMain.handle('tools:import-bookmarks', withLockGate(async () => {
   try {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Importar favoritos do navegador', properties: ['openFile'], filters: [{ name: 'Favoritos HTML', extensions: ['html', 'htm'] }] });
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, reason: 'cancelled' };
@@ -1758,8 +1905,8 @@ ipcMain.handle('tools:import-bookmarks', async () => {
     const content = await runBackupWorker('readText', { filePath });
     return { ok: true, fileName: path.basename(filePath), content };
   } catch { return { ok: false, reason: 'read_failed' }; }
-});
-ipcMain.handle('tools:open-text', async () => {
+}));
+ipcMain.handle('tools:open-text', withLockGate(async () => {
   try {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Abrir anotação de texto', properties: ['openFile'], filters: [{ name: 'Arquivos de texto', extensions: ['txt'] }] });
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, reason: 'cancelled' };
@@ -1770,8 +1917,8 @@ ipcMain.handle('tools:open-text', async () => {
     if (content.length > 10000) return { ok: false, reason: 'text_too_large' };
     return { ok: true, title: path.basename(filePath, path.extname(filePath)).slice(0, 120), content };
   } catch { return { ok: false, reason: 'read_failed' }; }
-});
-ipcMain.handle('tools:save-text', async (_event, titleValue, contentValue) => {
+}));
+ipcMain.handle('tools:save-text', withLockGate(async (_event, titleValue, contentValue) => {
   const title = String(titleValue || 'Anotação').trim().slice(0, 120) || 'Anotação';
   const content = String(contentValue || '');
   if (content.length > 10000) return { ok: false, reason: 'text_too_large' };
@@ -1783,8 +1930,8 @@ ipcMain.handle('tools:save-text', async (_event, titleValue, contentValue) => {
     fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
     return { ok: true, filePath };
   } catch { return { ok: false, reason: 'write_failed' }; }
-});
-ipcMain.handle('reminders:floating:get', (event) => event.sender===reminderFloaterWindow?.webContents?floatingReminderPayload():{total:0,items:[]});
+}));
+ipcMain.handle('reminders:floating:get', (event) => (mainProcessLocked || event.sender!==reminderFloaterWindow?.webContents)?{total:0,items:[]}:floatingReminderPayload());
 ipcMain.handle('reminders:floating:action', (event, action, reminderId) => {
   if(event.sender!==reminderFloaterWindow?.webContents)return {ok:false,reason:'unauthorized_sender'};
   const id=String(reminderId||'').slice(0,80);
@@ -1795,24 +1942,41 @@ ipcMain.handle('reminders:floating:action', (event, action, reminderId) => {
   sendReminderCommandToMain(action,id,action==='delete-reminder'||action==='edit-reminder');
   return {ok:true};
 });
-ipcMain.handle('reminders:notify', (_event, reminderId) => notifyReminder(String(reminderId || '').slice(0, 80)));
-ipcMain.handle('reminders:show', () => { openReminderFloater(); return { ok: true, total: floatingReminderPayload().total }; });
+ipcMain.handle('reminders:notify', withLockGate((_event, reminderId) => notifyReminder(String(reminderId || '').slice(0, 80))));
+ipcMain.handle('reminders:show', withLockGate(() => { openReminderFloater(); return { ok: true, total: floatingReminderPayload().total }; }));
+// Monta o dado do backup v2 (Fase 4). Usado pela exportação manual e pelo
+// snapshot pré-restauração (A-04). `payload` traz o estado que só o
+// renderer conhece (Links Rápidos, regras, atalhos etc.); o resto vem do
+// main/cofre. Contas saem com o registro completo (M-02).
+async function buildBackupDataV2(payload = {}) {
+  const backup = {
+    format: BACKUP_DATA_FORMAT, version: BACKUP_VERSION, createdAt: new Date().toISOString(), appVersion: app.getVersion(),
+    accounts: readAccounts().map((account) => { const clean = cleanBackupAccount(account); if (!clean) return null; return { ...clean, connected: Boolean(account.connected), messageStats: getMessageStats(account.id) }; }).filter(Boolean),
+    responses: cleanBackupResponses(payload.responses ?? vaultMemory.responses),
+    reminders: cleanBackupReminders(payload.reminders ?? vaultMemory.reminders),
+    activity: cleanBackupActivity(payload.activity ?? vaultMemory.activity),
+    leads: cleanBackupLeads(vaultMemory.leads), notes: cleanBackupNotes(vaultMemory.notes),
+    agenda: cleanProductivityItems(payload.agenda ?? vaultMemory.agenda, 500), notifications: cleanProductivityItems(payload.notifications ?? vaultMemory.notifications, 300), diagnostics: cleanProductivityItems(payload.diagnostics ?? vaultMemory.diagnostics, 50),
+    contacts: cleanProductivityItems(vaultMemory.contacts, 500), campaigns: cleanProductivityItems(vaultMemory.campaigns, 500),
+    webhookUrl: typeof vaultMemory.webhookUrl === 'string' ? vaultMemory.webhookUrl.slice(0, 2048) : '',
+    quickLinks: cleanQuickLinks(payload.quickLinks ?? []), quickLinkGroups: cleanQuickLinkGroups(payload.quickLinkGroups ?? []),
+    automationRules: cleanAutomationRules(payload.automationRules ?? []), shortcuts: cleanShortcuts(payload.shortcuts ?? {}),
+    dashboardHidden: cleanStringList(payload.dashboardHidden ?? [], 100, 80), layoutPresets: cleanLayoutPresets(payload.layoutPresets ?? {}),
+    preferences: cleanAppPreferences(appPreferences, appPreferences), layout: cleanViewLayout(viewLayout, viewLayout),
+    whatsappSessionCookies: await exportWhatsAppSessionCookies()
+  };
+  backup.sessionStorage = await exportWhatsAppStorageSnapshots();
+  return backup;
+}
 ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
   if (blockedWhileLocked()) return blockedWhileLocked();
   if (typeof passphrase !== 'string' || passphrase.length < 12 || passphrase.length > 128) return { ok: false, reason: 'weak_passphrase' };
   try {
     const result = await dialog.showSaveDialog(mainWindow, { title: 'Exportar backup do painel', defaultPath: `painel-multisessao-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Backup JSON', extensions: ['json'] }] });
     if (result.canceled || !result.filePath) return { ok: false, reason: 'cancelled' };
-    const backup = {
-      format: 'painel-multisessao-backup-data', version: 1, createdAt: new Date().toISOString(), appVersion: app.getVersion(),
-      accounts: readAccounts().map(({ id, label, createdAt }) => ({ id, label, createdAt })),
-      responses: cleanBackupResponses(payload.responses ?? vaultMemory.responses), reminders: cleanBackupReminders(payload.reminders ?? vaultMemory.reminders),
-      activity: cleanBackupActivity(payload.activity ?? vaultMemory.activity), leads: cleanBackupLeads(vaultMemory.leads), notes: cleanBackupNotes(vaultMemory.notes),
-      agenda: cleanProductivityItems(payload.agenda ?? vaultMemory.agenda, 500), notifications: cleanProductivityItems(payload.notifications ?? vaultMemory.notifications, 300), diagnostics: cleanProductivityItems(payload.diagnostics ?? vaultMemory.diagnostics, 50), whatsappSessionCookies: await exportWhatsAppSessionCookies()
-    };
-    backup.sessionStorage = await exportWhatsAppStorageSnapshots();
+    const backup = await buildBackupDataV2(payload);
     const envelope = await runBackupWorker('encrypt', { data: backup, passphrase });
-    if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > 5 * 1024 * 1024) return { ok: false, reason: 'backup_too_large' };
+    if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > BACKUP_MAX_ENCRYPTED_BYTES) return { ok: false, reason: 'backup_too_large' };
     const tempPath = `${result.filePath}.tmp-${process.pid}-${crypto.randomUUID()}`;
     try {
       await fs.promises.writeFile(tempPath, JSON.stringify(envelope, null, 2), { mode: 0o600, flag: 'wx' });
@@ -1825,50 +1989,152 @@ ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
   }
   catch (error) { return { ok: false, reason: error.message }; }
 });
-ipcMain.handle('backup:restore', async (_event, passphrase) => {
+// Snapshot pré-restauração (A-04): grava o estado atual completo como um
+// backup v2 cifrado com a MESMA frase secreta da restauração, em
+// `restore-snapshot.json` (0o600) dentro de userData. Se a gravação falhar,
+// a restauração é abortada — nunca se restaura sem rede de segurança.
+// O arquivo é consumido (apagado) pelo `backup:undo-restore`.
+async function saveRestoreSnapshot(passphrase, payload) {
+  const snapshotData = await buildBackupDataV2(payload);
+  const envelope = await runBackupWorker('encrypt', { data: snapshotData, passphrase });
+  if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > BACKUP_MAX_ENCRYPTED_BYTES) throw new Error('snapshot_too_large');
+  const target = dataPath(BACKUP_SNAPSHOT_FILE), tmp = `${target}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  try {
+    await fs.promises.writeFile(tmp, JSON.stringify(envelope, null, 2), { mode: 0o600, flag: 'wx' });
+    await fs.promises.rename(tmp, target);
+  } catch (error) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+  return { createdAt: snapshotData.createdAt };
+}
+// Aplica um backup decifrado (v1 ou v2) de forma atômica (A-04):
+// 1. valida TUDO (formato, versão, contas, limite) antes de escrever;
+// 2. grava o snapshot prévio (quando `createSnapshot`);
+// 3. aplica cofre + contas + preferências + layout; se qualquer etapa do
+//    núcleo falhar, reverte para o estado anterior e informa `rolledBack`;
+// 4. cookies e armazenamento da sessão são best-effort DEPOIS do núcleo:
+//    uma falha ali não corrompe os dados — no pior caso, a sessão pede
+//    novo QR Code. Seções ausentes no backup preservam o estado atual.
+async function applyNormalizedBackup(backup, { createSnapshot = false, passphrase = null, payload = {} } = {}) {
+  const normalized = normalizeBackupData(backup);
+  const merged = mergeBackupAccounts(readAccounts(), normalized.accounts, MAX_ACCOUNTS);
+  let snapshotInfo = null;
+  if (createSnapshot) {
+    try { snapshotInfo = await saveRestoreSnapshot(passphrase, payload); }
+    catch (error) { return { ok: false, reason: 'snapshot_failed', detail: String(error?.message || error).slice(0, 200) }; }
+  }
+  const current = vaultMemory;
+  const previousVault = JSON.parse(JSON.stringify(current));
+  const previousAccounts = JSON.parse(JSON.stringify(readAccounts()));
+  const previousPreferences = { ...appPreferences };
+  const previousLayout = JSON.parse(JSON.stringify(viewLayout));
+  const newVault = {
+    contacts: normalized.contacts ?? (Array.isArray(current.contacts) ? current.contacts : []),
+    campaigns: normalized.campaigns ?? (Array.isArray(current.campaigns) ? current.campaigns : []),
+    webhookUrl: normalized.webhookUrl ?? (typeof current.webhookUrl === 'string' ? current.webhookUrl : ''),
+    responses: normalized.responses ?? cleanBackupResponses(current.responses),
+    reminders: normalized.reminders ?? cleanBackupReminders(current.reminders),
+    activity: normalized.activity ?? cleanBackupActivity(current.activity),
+    leads: normalized.leads ?? cleanBackupLeads(current.leads),
+    notes: normalized.notes ?? cleanBackupNotes(current.notes),
+    agenda: normalized.agenda ?? cleanProductivityItems(current.agenda, 500),
+    notifications: normalized.notifications ?? cleanProductivityItems(current.notifications, 300),
+    diagnostics: normalized.diagnostics ?? cleanProductivityItems(current.diagnostics, 50)
+  };
+  const rollback = async () => {
+    let rolledBack = true;
+    try { const restored = await writeVault(previousVault); if (!restored.ok) rolledBack = false; } catch { rolledBack = false; }
+    if (!writeAccountsNow(previousAccounts)) rolledBack = false;
+    appPreferences = previousPreferences; writeAppPreferences();
+    viewLayout = previousLayout; persistLayout(); updateViewBounds();
+    return rolledBack;
+  };
+  try {
+    const savedVault = await writeVaultFromExplicitRestore(newVault);
+    if (!savedVault.ok) return savedVault;
+    if (!writeAccountsNow(merged.accounts)) {
+      const rolledBack = await rollback();
+      return { ok: false, reason: 'account_store_failed', rolledBack };
+    }
+    if (normalized.preferences) {
+      const appliedPrefs = applyRestoredPreferences(normalized.preferences);
+      if (!appliedPrefs.ok) { const rolledBack = await rollback(); return { ok: false, reason: appliedPrefs.reason, rolledBack }; }
+    }
+    if (normalized.layout) { viewLayout = cleanViewLayout(normalized.layout, viewLayout); persistLayout(); updateViewBounds(); }
+  } catch (error) {
+    const rolledBack = await rollback();
+    return { ok: false, reason: error.message || 'restore_failed', rolledBack };
+  }
+  const cookies = await restoreWhatsAppSessionCookies(normalized.whatsappSessionCookies);
+  const storage = await restoreWhatsAppStorageSnapshots(normalized.sessionStorage);
+  refreshTrayMenu();
+  return {
+    ok: true, snapshot: snapshotInfo,
+    accounts: readAccounts(),
+    responses: newVault.responses, reminders: newVault.reminders, activity: newVault.activity,
+    leads: newVault.leads, notes: newVault.notes, agenda: newVault.agenda, notifications: newVault.notifications, diagnostics: newVault.diagnostics,
+    contacts: newVault.contacts, campaigns: newVault.campaigns, webhookUrl: newVault.webhookUrl,
+    quickLinks: normalized.quickLinks, quickLinkGroups: normalized.quickLinkGroups,
+    automationRules: normalized.automationRules, shortcuts: normalized.shortcuts,
+    dashboardHidden: normalized.dashboardHidden, layoutPresets: normalized.layoutPresets,
+    preferences: normalized.preferences ? { ...appPreferences } : null,
+    layout: normalized.layout ? { ...viewLayout } : null,
+    cookiesRestored: cookies.restored, cookiesRejected: cookies.rejected + normalized.cookiesRejected,
+    storage
+  };
+}
+ipcMain.handle('backup:restore', async (_event, passphrase, payload = {}) => {
   if (blockedWhileLocked()) return blockedWhileLocked();
   if (typeof passphrase !== 'string' || passphrase.length < 12 || passphrase.length > 128) return { ok: false, reason: 'weak_passphrase' };
   try {
     const picked = await dialog.showOpenDialog(mainWindow, { title: 'Selecionar backup', properties: ['openFile'], filters: [{ name: 'Backup JSON', extensions: ['json'] }] });
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, reason: 'cancelled' };
     const info = await fs.promises.stat(picked.filePaths[0]);
-    if (info.size > 5 * 1024 * 1024) return { ok: false, reason: 'backup_too_large' };
+    if (info.size > BACKUP_MAX_ENCRYPTED_BYTES) return { ok: false, reason: 'backup_too_large' };
     const envelope = JSON.parse(await fs.promises.readFile(picked.filePaths[0], 'utf8'));
     const backup = await runBackupWorker('decrypt', { envelope, passphrase });
-    if (backup.format !== 'painel-multisessao-backup-data' || backup.version !== 1 || !Array.isArray(backup.accounts)) return { ok: false, reason: 'invalid_backup' };
-    const importedAccounts = backup.accounts.slice(0, MAX_ACCOUNTS).filter((item) => item && /^[a-f0-9-]{36}$/i.test(String(item.id || '')) && typeof item.label === 'string' && item.label.trim()).map((item) => ({ id: item.id.toLowerCase(), label: item.label.trim().slice(0, 60), createdAt: typeof item.createdAt === 'string' ? item.createdAt.slice(0, 40) : new Date().toISOString() }));
-    const responses = cleanBackupResponses(backup.responses), reminders = cleanBackupReminders(backup.reminders), activity = cleanBackupActivity(backup.activity);
-    const leads = Array.isArray(backup.leads) ? cleanBackupLeads(backup.leads) : cleanBackupLeads(vaultMemory.leads);
-    const notes = Array.isArray(backup.notes) ? cleanBackupNotes(backup.notes) : cleanBackupNotes(vaultMemory.notes);
-    const agenda = cleanProductivityItems(Array.isArray(backup.agenda) ? backup.agenda : vaultMemory.agenda, 500);
-    const notifications = cleanProductivityItems(Array.isArray(backup.notifications) ? backup.notifications : vaultMemory.notifications, 300);
-    const diagnostics = cleanProductivityItems(Array.isArray(backup.diagnostics) ? backup.diagnostics : vaultMemory.diagnostics, 50);
+    // Validação completa ANTES de qualquer escrita ou diálogo: formato,
+    // versão, contas e limite. Um backup inválido nunca chega a tocar os dados.
+    let normalized;
+    try {
+      normalized = normalizeBackupData(backup);
+      mergeBackupAccounts(readAccounts(), normalized.accounts, MAX_ACCOUNTS);
+    } catch (error) { return { ok: false, reason: error.message || 'invalid_backup' }; }
+    const leadsCount = normalized.leads?.length ?? vaultMemory.leads.length;
+    const responsesCount = normalized.responses?.length ?? vaultMemory.responses.length;
+    const remindersCount = normalized.reminders?.length ?? vaultMemory.reminders.length;
+    const notesCount = normalized.notes?.length ?? vaultMemory.notes.length;
     const answer = await dialog.showMessageBox(mainWindow, {
       type: 'warning', title: 'Restaurar backup',
-      message: `O backup contém ${importedAccounts.length} perfil(is), ${leads.length} lead(s), ${responses.length} resposta(s), ${reminders.length} lembrete(s) e ${notes.length} anotação(ões).`,
-      detail: 'A restauração mescla perfis pelo identificador e substitui leads, anotações, respostas, lembretes e histórico. Um conjunto limitado de cookies WhatsApp é restaurado; IndexedDB completo, tokens internos e arquivos de extensões ainda não fazem parte do backup e podem exigir novo QR Code. Se o cofre atual estiver ilegível, o arquivo original será arquivado antes da recuperação.',
+      message: `O backup contém ${normalized.accounts.length} perfil(is), ${leadsCount} lead(s), ${responsesCount} resposta(s), ${remindersCount} lembrete(s) e ${notesCount} anotação(ões).`,
+      detail: 'A restauração mescla perfis pelo identificador e substitui leads, anotações, respostas, lembretes, histórico, Links Rápidos, regras de automação e preferências. Antes de aplicar, o estado atual é salvo automaticamente como snapshot cifrado — use "Desfazer última restauração" em Configurações para voltar. Cookies fora de *.whatsapp.com são ignorados. O IndexedDB é restaurado quando possível; se alguma sessão não recuperar o login, pareie novamente com QR Code. Se o cofre atual estiver ilegível, o arquivo original será arquivado antes da recuperação.',
       buttons: ['Cancelar', 'Restaurar'], defaultId: 0, cancelId: 0
     });
     if (answer.response !== 1) return { ok: false, reason: 'cancelled' };
-    const existing = readAccounts(), merged = [...existing];
-    for (const item of importedAccounts) {
-      const match = merged.find((account) => account.id === item.id);
-      if (match) match.label = item.label;
-      else merged.push({ ...item, connected: false, extensions: [] });
-    }
-    if (merged.length > MAX_ACCOUNTS) return { ok: false, reason: 'account_limit_conflict' };
-    const current = vaultMemory;
-    const savedVault = await writeVaultFromExplicitRestore({
-      ...current, contacts: Array.isArray(current.contacts) ? current.contacts : [], campaigns: Array.isArray(current.campaigns) ? current.campaigns : [],
-      webhookUrl: typeof current.webhookUrl === 'string' ? current.webhookUrl : '', responses, reminders, activity, leads, notes, agenda, notifications, diagnostics
-    });
-    if (!savedVault.ok) return savedVault;
-    writeAccounts(merged);
-    await restoreWhatsAppSessionCookies(backup.whatsappSessionCookies);
-    await restoreWhatsAppStorageSnapshots(backup.sessionStorage);
-    refreshTrayMenu();
-    return { ok: true, accounts: readAccounts(), responses, reminders, activity, leads, notes, agenda, notifications, diagnostics };
+    return applyNormalizedBackup(backup, { createSnapshot: true, passphrase, payload });
   } catch (error) { return { ok: false, reason: error.message || 'invalid_backup' }; }
+});
+ipcMain.handle('backup:undo-restore', async (_event, passphrase) => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
+  if (typeof passphrase !== 'string' || passphrase.length < 12 || passphrase.length > 128) return { ok: false, reason: 'weak_passphrase' };
+  try {
+    const snapshotPath = dataPath(BACKUP_SNAPSHOT_FILE);
+    let envelope;
+    try { envelope = JSON.parse(await fs.promises.readFile(snapshotPath, 'utf8')); }
+    catch { return { ok: false, reason: 'no_snapshot' }; }
+    const backup = await runBackupWorker('decrypt', { envelope, passphrase });
+    const result = await applyNormalizedBackup(backup, { createSnapshot: false });
+    if (result.ok) await fs.promises.rm(snapshotPath, { force: true }).catch(() => {});
+    return { ...result, undone: result.ok === true };
+  } catch (error) { return { ok: false, reason: error.message || 'invalid_backup' }; }
+});
+ipcMain.handle('backup:snapshot-status', async () => {
+  if (blockedWhileLocked()) return blockedWhileLocked();
+  try {
+    const info = await fs.promises.stat(dataPath(BACKUP_SNAPSHOT_FILE));
+    return { ok: true, hasSnapshot: true, createdAt: info.mtime.toISOString(), size: info.size };
+  } catch { return { ok: true, hasSnapshot: false, createdAt: null, size: 0 }; }
 });
 ipcMain.handle('updates:check', async () => {
   const result = getUpdater();
@@ -1905,8 +2171,27 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(); else showMainWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !appPreferences.closeToTray) app.quit(); });
-app.on('before-quit', () => {
-  void flushAccountsWrites();
+app.on('before-quit', (event) => {
+  if (appQuitting) return;
+  // B-07: aguardar o flush de accounts.json antes de sair. Antes o flush
+  // era disparado sem await: uma saída dentro da janela do
+  // debounce (120 ms) podia perder a última alteração de contas. O
+  // preventDefault + app.quit() é o padrão do Electron para quit
+  // assíncrono; a flag appQuitting evita o loop (o segundo before-quit
+  // retorna imediatamente). O flush tem teto de 2 s para a saída nunca
+  // travar se o disco falhar (a cadeia do flush já engole erros).
+  // Alternativa considerada e descartada: escrita síncrona do snapshot
+  // pendente no before-quit — bloquearia a saída em I/O de disco, e o
+  // flush assíncrono já existe e é reutilizado aqui.
+  event.preventDefault();
+  appQuitting = true;
+  const flushTimeout = new Promise((resolve) => setTimeout(resolve, 2000));
+  Promise.race([flushAccountsWrites(), flushTimeout]).catch(() => {}).finally(() => {
+    try { cleanupBeforeQuit(); } catch (error) { console.error('Falha na limpeza antes de sair:', error?.message || error); }
+    app.quit();
+  });
+});
+function cleanupBeforeQuit() {
   forceQuit = true;
   if(reminderFloaterWindow&&!reminderFloaterWindow.isDestroyed()){disposingReminderFloater=true;reminderFloaterWindow.destroy();reminderFloaterWindow=null;}
   if (powerSaveBlockerId !== null) { try { powerSaveBlocker.stop(powerSaveBlockerId); } catch {} powerSaveBlockerId = null; }
@@ -1914,4 +2199,4 @@ app.on('before-quit', () => {
   if (memoryGuardTimer) { clearInterval(memoryGuardTimer); memoryGuardTimer = null; }
   if (idleGuardTimer) { clearInterval(idleGuardTimer); idleGuardTimer = null; }
   for (const timer of sessionStatusPollers.values()) clearInterval(timer);
-});
+}
