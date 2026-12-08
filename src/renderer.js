@@ -10,10 +10,12 @@ const state = {
   activity: [], agenda: [], notifications: [], diagnostics: [], sessionStatuses: {}, messageStats: {}, responses: [], reminders: [], unreadCounts: {}, responseSearch: '', secureStorageAvailable: false, vaultCanWrite: false, vaultState: 'uninitialized', vaultWriteWarned: false, theme: 'light',
   preferences: { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, restoreSessionsOnLaunch: true, updateFeed: '', updaterSupported: false }, mediaSystemStatus: { platform: '', microphone: 'unknown', camera: 'unknown' }, memory: null, updateInfo: { state: 'idle' },
   workspaceCollapsed: false, workspaceToolsCollapsed: false, sidebarCollapsed: false, topbarCollapsed: false, visibleAccountIds: [],
+  maxAccounts: 32,
   discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }
 };
 let pendingConfirmation = null;
 let rendererReady = false;
+let toolsInitialized = false;
 let renderDebounceTimer = null;
 let googlePollTimer = null;
 let reminderPollTimer = null;
@@ -115,7 +117,7 @@ function quickLinkDialog(link = null) {
   $('#quick-link-name').focus();
 }
 function quickLinkGroupDialog() { openDialog(`<h2>Criar grupo de links</h2><p>Use grupos para separar seus atalhos por operação, equipe ou projeto.</p><div class="field"><label for="quick-link-group-name">Nome do grupo</label><input id="quick-link-group-name" maxlength="50" placeholder="Ex.: Operação comercial / SDR" autofocus></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-quick-link-group">Criar grupo</button></div>`); $('#quick-link-group-name').focus(); }
-function quickLinkCard(item) { return `<article class="quick-link-card card ${item.pinned ? 'is-pinned' : ''}" draggable="true" data-quick-link-id="${esc(item.id)}"><button class="quick-link-open" type="button" data-action="open-quick-link" data-id="${esc(item.id)}" title="Abrir ${esc(item.url)}"><span class="quick-link-icon"><img src="${esc(quickLinkFavicon(item.url))}" alt="" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>${esc((item.name || '?').slice(0, 1).toUpperCase())}</span></span><span class="quick-link-copy"><strong>${esc(item.name)}</strong><small>${esc(quickLinkHost(item.url))}</small>${item.category ? `<span class="tag">${esc(item.category)}</span>` : ''}</span></button><div class="quick-link-actions"><button class="btn btn-small" data-action="toggle-quick-link-pin" data-id="${esc(item.id)}" title="${item.pinned ? 'Remover destaque' : 'Destacar'}">${item.pinned ? '★' : '☆'}</button><button class="btn btn-small" data-action="edit-quick-link" data-id="${esc(item.id)}">Editar</button><button class="btn btn-danger btn-small" data-action="delete-quick-link" data-id="${esc(item.id)}">Excluir</button></div></article>`; }
+function quickLinkCard(item) { return `<article class="quick-link-card card ${item.pinned ? 'is-pinned' : ''}" draggable="true" data-quick-link-id="${esc(item.id)}"><button class="quick-link-open" type="button" data-action="open-quick-link" data-id="${esc(item.id)}" title="Abrir ${esc(item.url)}"><span class="quick-link-icon"><img src="${esc(quickLinkFavicon(item.url))}" alt=""><span hidden>${esc((item.name || '?').slice(0, 1).toUpperCase())}</span></span><span class="quick-link-copy"><strong>${esc(item.name)}</strong><small>${esc(quickLinkHost(item.url))}</small>${item.category ? `<span class="tag">${esc(item.category)}</span>` : ''}</span></button><div class="quick-link-actions"><button class="btn btn-small" data-action="toggle-quick-link-pin" data-id="${esc(item.id)}" title="${item.pinned ? 'Remover destaque' : 'Destacar'}">${item.pinned ? '★' : '☆'}</button><button class="btn btn-small" data-action="edit-quick-link" data-id="${esc(item.id)}">Editar</button><button class="btn btn-danger btn-small" data-action="delete-quick-link" data-id="${esc(item.id)}">Excluir</button></div></article>`; }
 function renderQuickLinks() {
   const items = quickLinkFiltered(), categories = quickLinkCategories(), groups = quickLinkGroups();
   const names = state.quickLinkGroup !== 'all' && !items.length ? [state.quickLinkGroup] : (state.quickLinkGroup === 'all' && !state.quickLinkSearch && state.quickLinkCategory === 'all' ? [...groups, ''] : [...new Set(items.map((item) => item.group))]);
@@ -174,6 +176,17 @@ function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 }
 function uid() { return crypto.randomUUID(); }
+const WELCOME_RESPONSE_TITLE = 'Boas-vindas — novo seguidor/cliente';
+const WELCOME_RESPONSE_BODY = 'Oi! Seja bem-vindo(a) por aqui! 👋 Eu sou o Leonardo, consultor Hapvida NotreDame, e atendo SP e RJ. Em dezembro tem 75% OFF na 1ª mensalidade do plano empresarial. Se quiser uma simulação para você ou sua família, é só me chamar aqui mesmo. 😊';
+// Modelo de resposta rápida aprovado pelo dono do projeto (texto exato).
+// Semeado quando o cofre não tem respostas com esse texto; a comparação é
+// pelo texto exato, para nunca duplicar. Nasce aprovado: o painel só copia,
+// nunca envia — o fluxo de aprovação dos demais modelos não muda.
+function ensureWelcomeResponse() {
+  if (state.responses.some((item) => item.body === WELCOME_RESPONSE_BODY)) return false;
+  state.responses.unshift({ id: uid(), title: WELCOME_RESPONSE_TITLE, category: 'Boas-vindas', body: WELCOME_RESPONSE_BODY, approved: true, accountId: '', updatedAt: new Date().toISOString() });
+  return true;
+}
 function loadResponses() {
   try {
     const stored = JSON.parse(localStorage.getItem('approved-response-library') || '[]');
@@ -287,7 +300,7 @@ function renderOverview() {
   const extensionCount = state.accounts.reduce((sum, account) => sum + (account.extensions?.length || 0), 0);
   const totals = Object.values(state.messageStats).reduce((a, v) => ({ received: a.received + (v.received || 0), sent: a.sent + (v.sent || 0) }), { received: 0, sent: 0 });
   const widgets = [
-    ['profiles', `<div class="card metric"><div class="metric-label">Perfis cadastrados</div><div class="metric-value">${state.accounts.length}</div><div class="metric-foot">Até 32 perfis locais · 8 sessões visíveis por vez</div></div>`],
+    ['profiles', `<div class="card metric"><div class="metric-label">Perfis cadastrados</div><div class="metric-value">${state.accounts.length}</div><div class="metric-foot">Até ${state.maxAccounts} perfis locais · 8 sessões visíveis por vez</div></div>`],
     ['received', `<div class="card metric"><div class="metric-label">Mensagens recebidas</div><div class="metric-value">${totals.received}</div><div class="metric-foot">Mensagens observadas nas sessões</div></div>`],
     ['sent', `<div class="card metric"><div class="metric-label">Mensagens enviadas</div><div class="metric-value">${totals.sent}</div><div class="metric-foot">Mensagens observadas nas sessões</div></div>`],
     ['memory', `<div class="card metric"><div class="metric-label">Memória da aplicação</div><div class="metric-value">${state.memory?.totalMb ? `${state.memory.totalMb} MB` : '—'}</div><div class="metric-foot">Use Saúde das sessões para medir</div></div>`],
@@ -303,7 +316,7 @@ function renderOverview() {
     <div class="grid split-grid"><section class="card section-card"><div class="section-title"><div><h2>Números WhatsApp</h2><p>Abra uma sessão para conectar por QR.</p></div><button class="btn btn-small" data-page="accounts">Ver todos</button></div>${state.accounts.length ? `<div class="account-list">${state.accounts.slice(0, 2).map(accountCard).join('')}</div>` : `<div class="empty-state"><div class="empty-mark">◉</div><strong>Adicione o primeiro perfil</strong><p>As sessões de cada conta ficam isoladas dentro do aplicativo.</p><button class="btn btn-primary btn-small" data-action="add-account">＋ Adicionar perfil</button></div>`}</section>`;
 }
 function renderHealth() {
-  const rows = state.accounts.map((account) => { const status = accountStatus(account), stats = state.messageStats[account.id] || account.messageStats || {}; return `<article class="card health-row"><div><strong>${esc(account.label)}</strong><small>${esc(status.detail)}</small></div><span class="status ${status.key}">${status.label}</span><span class="health-metric">RAM: ${state.memory?.processes?.find((p) => p.type === 'WebContents')?.memoryMb || '—'} MB<br>Recebidas ${stats.received || 0} · Enviadas ${stats.sent || 0}</span><div class="toolbar"><button class="btn btn-small" data-action="recover-session" data-id="${esc(account.id)}">Recuperar sessão</button><button class="btn btn-small" data-action="suspend-account" data-id="${esc(account.id)}">Suspender para poupar RAM</button></div></article>`; }).join('');
+  const rows = state.accounts.map((account) => { const status = accountStatus(account), stats = state.messageStats[account.id] || account.messageStats || {}; const mem = state.memory?.memoryByAccount?.[account.id]; const ram = !mem ? '—' : `${mem.memoryMb} MB${mem.shared ? ' (compartilhada)' : ''}`; return `<article class="card health-row"><div><strong>${esc(account.label)}</strong><small>${esc(status.detail)}</small></div><span class="status ${status.key}">${status.label}</span><span class="health-metric">RAM: ${ram}<br>Recebidas ${stats.received || 0} · Enviadas ${stats.sent || 0}</span><div class="toolbar"><button class="btn btn-small" data-action="recover-session" data-id="${esc(account.id)}">Recuperar sessão</button><button class="btn btn-small" data-action="suspend-account" data-id="${esc(account.id)}">Suspender para poupar RAM</button></div></article>`; }).join('');
   return `${heading('MONITORAMENTO', 'Central de saúde das sessões', 'Acompanhe status, recuperação guiada, métricas e memória sem precisar abrir cada perfil.', '<button class="btn btn-primary" data-action="measure-memory">Medir memória</button>')}${notice('Otimização de memória', 'Sessões suspensas encerram a view Chromium, mas preservam cookies e dados locais. Ative “suspender perfis inativos” nas configurações para reduzir o consumo.', 'info')}<div class="health-list">${rows || '<div class="card empty-state">Nenhum perfil cadastrado.</div>'}</div>`;
 }
 
@@ -412,15 +425,15 @@ function renderSettings() {
   return `${heading('PREFERÊNCIAS LOCAIS', 'Configurações', 'Aparência e barras podem ser ajustadas pelos controles no topo e na lateral.')}
     ${renderMediaSettings()}
     ${renderGoogleSettings()}
-    <section class="card setting-card"><h2>Bloqueio por senha</h2><p>Protege a interface quando o painel abre ou fica sem atividade. A senha nunca é armazenada em texto puro.</p><div class="field"><label for="app-lock-password">Nova senha (mínimo 6 caracteres; vazio desativa)</label><input id="app-lock-password" type="password" maxlength="128" autocomplete="new-password"></div><div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-app-lock">Salvar bloqueio</button><span class="muted">${appLockStatus.configured ? 'Bloqueio configurado' : 'Bloqueio desativado'}</span></div></section>
+    <section class="card setting-card"><h2>Bloqueio por senha</h2><p>Protege a interface quando o painel abre ou fica sem atividade. A senha nunca é armazenada em texto puro.</p><div class="field"><label for="app-lock-password">Nova senha (mínimo 8 caracteres; vazio desativa)</label><input id="app-lock-password" type="password" maxlength="128" autocomplete="new-password"></div><div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-app-lock">Salvar bloqueio</button><span class="muted">${appLockStatus.configured ? 'Bloqueio configurado' : 'Bloqueio desativado'}</span></div></section>
     <section class="card setting-card"><h2>Tema do sistema</h2><p>Quando nenhum tema manual está salvo, o painel acompanha automaticamente o tema claro/escuro definido no Windows.</p><button class="btn btn-small" data-action="use-system-theme">Usar tema do Windows</button></section>
     <section class="card setting-card"><h2>Cor e intensidade do painel</h2><p>Escolha a cor principal dos botões, destaques e indicadores. A alteração fica salva somente neste computador e também é usada como referência visual dentro da Central WhatsApp.</p><div class="appearance-controls"><label class="color-control"><span>Cor principal</span><input id="accent-color" type="color" value="${esc(state.accentColor)}" aria-label="Escolher cor principal"></label><label class="intensity-control"><span>Intensidade <output id="accent-intensity-value">${state.accentIntensity}%</output></span><input id="accent-intensity" type="range" min="50" max="140" step="5" value="${state.accentIntensity}" aria-label="Ajustar intensidade da cor"></label></div></section>
     <section class="card setting-card"><h2>Corretor ortográfico integrado</h2><p>As sessões WhatsApp usam o corretor nativo do Chromium em português do Brasil. Palavras incorretas podem receber sublinhado; clique com o botão direito para ver sugestões e, quando apropriado, adicioná-las ao dicionário. Esse recurso corrige ortografia — não faz revisão gramatical avançada, paráfrase nem humanização como o QuillBot. O dicionário Hunspell pode ser baixado na primeira utilização; o corretor não envia o texto digitado ao Google.</p></section>
     <section class="card setting-card"><h2>Extensões de navegador</h2><p>Importe uma cópia instalada localmente de um navegador Chromium ou use um ZIP/diretório descompactado. O app oferece suporte parcial às APIs do Chrome; algumas extensões podem não funcionar. Arquivos CRX, instalação direta pela Chrome Web Store e extensões do Firefox não são aceitos.</p></section>
     <section class="card setting-card"><h2>Tray e uso de memória</h2><p>Ocultar a área do WhatsApp apenas remove a sessão da tela e mantém sua conexão em segundo plano. Suspender encerra a view Chromium, preserva os dados locais e permite recuperar depois. A suspensão automática só funciona quando ativada e respeita a sessão atualmente visível.</p>
-      <div class="preference-grid"><label class="checkbox-line"><input id="pref-close-tray" type="checkbox" ${state.preferences.closeToTray ? 'checked' : ''}> Fechar janela para a bandeja do sistema</label>${state.preferences.platform === 'win32' ? `<label class="checkbox-line"><input id="pref-startup" type="checkbox" ${state.preferences.startWithWindows ? 'checked' : ''} ${state.preferences.startupSupported ? '' : 'disabled'}> Iniciar com o Windows${state.preferences.startupSupported ? '' : ' (disponível após empacotamento)'}</label>` : ''}<label class="checkbox-line"><input id="pref-prevent-sleep" type="checkbox" ${state.preferences.preventSleep ? 'checked' : ''}> Impedir suspensão do computador durante o atendimento</label><label class="checkbox-line"><input id="pref-auto-suspend" type="checkbox" ${state.preferences.autoSuspendInactive ? 'checked' : ''}> Ativar suspensão automática de sessões inativas</label><label class="checkbox-line"><input id="pref-idle-suspend-minutes" type="number" min="0" max="1440" step="1" value="${Number(state.preferences.autoSuspendAfterMinutes) || 0}" style="max-width:120px"> Suspender após minutos sem interação (0 = desligado)</label><label class="checkbox-line"><input id="pref-memory-guard" type="number" min="0" max="32768" step="256" value="${Number(state.preferences.memoryLimitMb) || 0}" style="max-width:120px"> Limite de RAM em MB (0 = desligado; suspende somente sessões inativas)</label><label class="checkbox-line"><input id="pref-lock-minutes" type="number" min="0" max="1440" step="5" value="${Number(state.preferences.lockAfterMinutes) || 0}" style="max-width:120px"> Bloquear após minutos sem atividade (0 = desligado)</label><label class="checkbox-line"><input id="pref-restore-sessions" type="checkbox" ${state.preferences.restoreSessionsOnLaunch ? 'checked' : ''}> Reabrir os perfis cadastrados no início para receber alertas em segundo plano</label></div>
+      <div class="preference-grid"><label class="checkbox-line"><input id="pref-close-tray" type="checkbox" ${state.preferences.closeToTray ? 'checked' : ''}> Fechar janela para a bandeja do sistema</label>${state.preferences.platform === 'win32' ? `<label class="checkbox-line"><input id="pref-startup" type="checkbox" ${state.preferences.startWithWindows ? 'checked' : ''} ${state.preferences.startupSupported ? '' : 'disabled'}> Iniciar com o Windows${state.preferences.startupSupported ? '' : ' (disponível após empacotamento)'}</label>` : ''}<label class="checkbox-line"><input id="pref-prevent-sleep" type="checkbox" ${state.preferences.preventSleep ? 'checked' : ''}> Impedir suspensão do computador durante o atendimento</label><label class="checkbox-line"><input id="pref-auto-suspend" type="checkbox" ${state.preferences.autoSuspendInactive ? 'checked' : ''}> Ativar suspensão automática de sessões inativas</label><label class="checkbox-line"><input id="pref-idle-suspend-minutes" type="number" min="0" max="1440" step="1" value="${Number(state.preferences.autoSuspendAfterMinutes) || 0}" class="pref-number-input"> Suspender após minutos sem interação (0 = desligado)</label><label class="checkbox-line"><input id="pref-memory-guard" type="number" min="0" max="32768" step="256" value="${Number(state.preferences.memoryLimitMb) || 0}" class="pref-number-input"> Limite de RAM em MB (0 = desligado; suspende somente sessões inativas)</label><label class="checkbox-line"><input id="pref-lock-minutes" type="number" min="0" max="1440" step="5" value="${Number(state.preferences.lockAfterMinutes) || 0}" class="pref-number-input"> Bloquear após minutos sem atividade (0 = desligado)</label><label class="checkbox-line"><input id="pref-restore-sessions" type="checkbox" ${state.preferences.restoreSessionsOnLaunch ? 'checked' : ''}> Reabrir os perfis cadastrados no início para receber alertas em segundo plano</label></div>
       <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-preferences">Salvar preferências</button><button class="btn btn-small" data-action="measure-memory">Medir memória do app</button><span id="memory-status" class="muted">${memory}</span></div></section>
-    <section class="card setting-card"><h2>Backup e restauração</h2><p>O arquivo é cifrado com a frase secreta que você escolher; guarde a frase separadamente. Inclui nomes dos perfis, leads, anotações, respostas aprovadas, lembretes, histórico e um conjunto limitado de cookies da sessão. IndexedDB completo, tokens internos, arquivos locais não exportáveis e extensões ainda não fazem parte do formato; em outro computador o WhatsApp pode solicitar novo QR Code.</p><div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="backup-export">Exportar backup cifrado</button><button class="btn btn-small" data-action="backup-restore">Restaurar backup</button></div></section>
+    <section class="card setting-card"><h2>Backup e restauração</h2><p>O arquivo é cifrado com a frase secreta que você escolher; guarde a frase separadamente. Inclui perfis e suas configurações, leads, anotações, respostas aprovadas, lembretes, histórico, Links Rápidos, regras de automação, atalhos, preferências e layout, além do armazenamento das sessões — incluindo sessões suspensas e o conteúdo do IndexedDB, com limites. Antes de restaurar, o estado atual é salvo como snapshot cifrado para desfazer depois. Cookies só são restaurados para *.whatsapp.com. Arquivos de extensões e tokens internos não fazem parte do formato; em outro computador o WhatsApp pode solicitar novo QR Code.</p><div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="backup-export">Exportar backup cifrado</button><button class="btn btn-small" data-action="backup-restore">Restaurar backup</button><button class="btn btn-small" data-action="backup-undo">Desfazer última restauração</button></div></section>
     <section class="card setting-card"><h2>Atualizações automáticas</h2><p>Requer uma instalação NSIS assinada e um feed HTTPS da organização contendo os metadados de release. Não configurado por padrão. Builds portáteis ZIP não são atualizados automaticamente; sem certificado de publicação, o SmartScreen pode continuar exibindo alerta.</p>
       <div class="field"><label for="update-feed">URL HTTPS do feed de atualizações</label><input id="update-feed" type="url" maxlength="500" placeholder="https://servidor-da-organizacao/updates/" value="${esc(state.preferences.updateFeed || '')}"><div class="field-help">A URL deve apontar para o diretório que contém latest.yml e os arquivos assinados. Nunca use links com usuário/senha.</div></div>
       <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="save-update-feed">Salvar URL</button><button class="btn btn-small" data-action="check-updates" ${state.preferences.updaterSupported && state.preferences.updateFeed ? '' : 'disabled'}>Verificar agora</button><button class="btn btn-small" data-action="download-update" ${state.updateInfo.state === 'available' ? '' : 'disabled'}>Baixar atualização</button><button class="btn btn-primary btn-small" data-action="install-update" ${state.updateInfo.state === 'downloaded' ? '' : 'disabled'}>Instalar e reiniciar</button><span id="update-status" class="muted">${esc(updateStatus)}</span></div></section>
@@ -510,17 +523,48 @@ function reminderDialog(reminder = null) {
   $('#reminder-title').focus();
 }
 function backupExportDialog() {
-  openDialog(`<h2>Exportar backup cifrado</h2><p>Escolha uma frase secreta com pelo menos 12 caracteres e confirme-a. O arquivo é cifrado; a frase não é armazenada pelo app. Se esquecê-la, não será possível restaurar.</p>
+  openDialog(`<h2>Exportar backup cifrado</h2><p>Escolha uma frase secreta com pelo menos 12 caracteres e confirme-a. O arquivo é cifrado; a frase não é armazenada pelo app. Se esquecê-la, não será possível restaurar. Sessões suspensas são abertas brevemente para capturar o login — o celular pode mostrar a notificação de WhatsApp Web ativo.</p>
     <div class="field"><label for="backup-passphrase">Frase secreta</label><input id="backup-passphrase" type="password" minlength="12" maxlength="128" autocomplete="new-password"></div>
     <div class="field"><label for="backup-passphrase-confirm">Confirmar frase</label><input id="backup-passphrase-confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password"></div>
     <div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="backup-export-confirm">Exportar arquivo cifrado</button></div>`);
   $('#backup-passphrase').focus();
 }
 function backupRestoreDialog() {
-  openDialog(`<h2>Restaurar backup cifrado</h2><p>Digite a mesma frase secreta usada na exportação. O arquivo só será aplicado após validação e sua confirmação; perfis se mesclam e respostas/lembretes/histórico serão substituídos.</p>
+  openDialog(`<h2>Restaurar backup cifrado</h2><p>Digite a mesma frase secreta usada na exportação. O arquivo só será aplicado após validação e sua confirmação; perfis se mesclam e respostas/lembretes/histórico serão substituídos. Antes de aplicar, o estado atual é salvo como snapshot cifrado para desfazer depois.</p>
     <div class="field"><label for="restore-passphrase">Frase secreta</label><input id="restore-passphrase" type="password" minlength="12" maxlength="128" autocomplete="current-password"></div>
     <div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="backup-restore-confirm">Escolher arquivo</button></div>`);
   $('#restore-passphrase').focus();
+}
+// Estado que só o renderer conhece e que entra no backup v2 (Fase 4,
+// M-02) — também usado para montar o snapshot pré-restauração no main.
+function backupPayload() {
+  let layoutPresets = {};
+  try { layoutPresets = JSON.parse(localStorage.getItem('layout-presets') || '{}'); } catch {}
+  return {
+    responses: state.responses, reminders: state.reminders, activity: state.activity,
+    agenda: state.agenda, notifications: state.notifications, diagnostics: state.diagnostics,
+    quickLinks: state.quickLinks, quickLinkGroups: state.quickLinkGroups,
+    automationRules: window.operationsTools?.getRules?.() || [],
+    shortcuts: window.productivityTools?.getShortcuts?.() || {},
+    dashboardHidden: state.dashboardHidden || [], layoutPresets
+  };
+}
+// Aplica o resultado de uma restauração ou de um desfazer no estado do
+// renderer. Seções `null` no resultado significam "não estava no backup":
+// o estado atual é preservado, nunca apagado.
+function applyBackupResult(result) {
+  state.accounts = result.accounts; state.responses = result.responses; state.reminders = result.reminders; state.activity = result.activity; state.agenda = result.agenda || []; state.notifications = result.notifications || []; state.diagnostics = result.diagnostics || [];
+  window.salesTools?.replaceData?.(result.leads, result.notes); window.productivityTools?.replaceData?.({ agenda: state.agenda, notifications: state.notifications, diagnostics: state.diagnostics });
+  if (Array.isArray(result.quickLinks)) { state.quickLinks = result.quickLinks; persistQuickLinks(); }
+  if (Array.isArray(result.quickLinkGroups)) { state.quickLinkGroups = result.quickLinkGroups; persistQuickLinkGroups(); }
+  if (Array.isArray(result.automationRules)) window.operationsTools?.setRules?.(result.automationRules);
+  if (result.shortcuts && typeof result.shortcuts === 'object') window.productivityTools?.setShortcuts?.(result.shortcuts);
+  if (Array.isArray(result.dashboardHidden)) { state.dashboardHidden = result.dashboardHidden; try { localStorage.setItem('dashboard-hidden', JSON.stringify(state.dashboardHidden)); } catch {} }
+  if (result.layoutPresets && typeof result.layoutPresets === 'object') { try { localStorage.setItem('layout-presets', JSON.stringify(result.layoutPresets)); } catch {} }
+  if (result.layout) state.viewLayout = result.layout;
+  state.secureStorageAvailable = true; state.vaultCanWrite = true; state.vaultState = 'loaded'; state.vaultWriteWarned = false;
+  try { localStorage.removeItem('approved-response-library'); } catch {}
+  state.selectedAccountId = state.accounts[0]?.id || ''; if (ensureWelcomeResponse()) void persistResponses();
 }
 function renderSessionNav() {
   const nav = $('#session-nav');
@@ -534,7 +578,7 @@ function renderSessionNav() {
     const unread = state.unreadCounts[account.id] || 0;
     const tags = Array.isArray(account.tags) ? account.tags : [];
     const tagsMarkup = tags.length ? `<span class="session-nav-tags">${tags.map((tag) => `<span class="session-nav-tag">${esc(tag)}</span>`).join('')}</span>` : '';
-    const profileMarkup = `<span class="session-nav-copy"><span class="session-nav-name">${esc(account.label)}</span>${tagsMarkup}</span>`;
+    const profileMarkup = `<span class="session-nav-copy"><span class="session-nav-name" title="${esc(account.label)}">${esc(account.label)}</span>${tagsMarkup}</span>`;
     if (account.hiddenInSidebar) return `<div class="session-nav-row is-hidden" data-session-row data-account-id="${esc(account.id)}" title="${esc(account.label)} está oculto na barra lateral"><button type="button" class="session-nav-open" data-open-session="${esc(account.id)}" aria-label="Abrir ${esc(account.label)}"><i class="session-dot ${status.key}"></i>${profileMarkup}</button><button type="button" class="session-visibility" data-action="toggle-account-sidebar" data-id="${esc(account.id)}" title="Mostrar na barra lateral" aria-label="Mostrar ${esc(account.label)} na barra lateral">◉</button></div>`;
     return `<div class="session-nav-row ${state.visibleAccountIds.includes(account.id) ? 'visible-session' : ''}" data-session-row data-account-id="${esc(account.id)}" draggable="true" title="${esc(account.label)}"><label class="session-select" title="Exibir este WhatsApp"><input type="checkbox" data-toggle-session="${esc(account.id)}" ${state.visibleAccountIds.includes(account.id) ? 'checked' : ''}><span></span></label><button type="button" class="session-nav-open ${account.id === state.selectedAccountId ? 'active' : ''}" data-open-session="${esc(account.id)}" aria-label="Abrir ${esc(account.label)} · ${esc(status.label)}"><span class="session-drag-grip" aria-hidden="true">⠿</span><i class="session-dot ${status.key}"></i>${profileMarkup}${unread ? `<b class="unread-badge">${unread > 99 ? '99+' : unread}</b>` : ''}</button><button type="button" class="session-visibility" data-action="toggle-account-sidebar" data-id="${esc(account.id)}" title="Ocultar ${esc(account.label)} na barra lateral" aria-label="Ocultar ${esc(account.label)} na barra lateral">◌</button><span class="session-order-controls"><button type="button" data-action="move-account-up" data-id="${esc(account.id)}" aria-label="Mover ${esc(account.label)} para cima" title="Mover para cima" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" data-action="move-account-down" data-id="${esc(account.id)}" aria-label="Mover ${esc(account.label)} para baixo" title="Mover para baixo" ${index === state.accounts.length - 1 ? 'disabled' : ''}>↓</button></span></div>`;
   }).join('');
@@ -644,6 +688,7 @@ function renderWorkspaceTools() {
 }
 window.addEventListener('resize', () => { if (state.page === 'workspace') renderWorkspaceTools(); });
 function render() {
+  if (appLocked) return;
   const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks };
   const operationsPage = window.operationsTools?.render?.(state.page, state);
   const extraPage = window.salesTools?.render?.(state.page, state);
@@ -751,6 +796,15 @@ let draggedQuickLinkId = '';
 document.addEventListener('dragstart', (event) => { const card = event.target.closest('[data-quick-link-id]'); if (card) { draggedQuickLinkId = card.dataset.quickLinkId; card.classList.add('dragging'); } });
 document.addEventListener('dragover', (event) => { const card = event.target.closest('[data-quick-link-id]'); if (draggedQuickLinkId && card) { event.preventDefault(); card.classList.add('drag-over'); } });
 document.addEventListener('drop', (event) => { const card = event.target.closest('[data-quick-link-id]'); if (!draggedQuickLinkId || !card) return; event.preventDefault(); const targetId = card.dataset.quickLinkId; const from = state.quickLinks.findIndex((item) => item.id === draggedQuickLinkId), to = state.quickLinks.findIndex((item) => item.id === targetId); if (from >= 0 && to >= 0 && from !== to) { const [moved] = state.quickLinks.splice(from, 1); state.quickLinks.splice(to, 0, moved); persistQuickLinks(); render(); showToast('Ordem dos links salva.'); } draggedQuickLinkId = ''; });
+// Fallback do favicon do Link Rápido sem onerror inline (a CSP bloqueia
+// handlers inline): o evento error não borbulha, por isso a fase de captura.
+document.addEventListener('error', (event) => {
+  const img = event.target?.closest?.('.quick-link-icon img');
+  if (!img) return;
+  img.hidden = true;
+  const fallback = img.nextElementSibling;
+  if (fallback) fallback.hidden = false;
+}, true);
 document.addEventListener('dragend', () => { draggedQuickLinkId = ''; document.querySelectorAll('.dragging,.drag-over').forEach((item) => item.classList.remove('dragging', 'drag-over')); });
 $('#dialog-close').addEventListener('click', closeDialog);
 dialog.addEventListener('click', (event) => { if (event.target === dialog) closeDialog(); });
@@ -946,7 +1000,7 @@ document.addEventListener('click', async (event) => {
   }
   if (action === 'save-account') {
     const result = await window.panelApi.accounts.add($('#new-account-label')?.value);
-    if (!result.ok) { showToast(result.reason === 'account_limit' ? 'Limite local de 8 perfis atingido.' : 'Informe um nome para o perfil.', 'error'); return; }
+    if (!result.ok) { showToast(result.reason === 'account_limit' ? `Limite local de ${state.maxAccounts} perfis atingido.` : 'Informe um nome para o perfil.', 'error'); return; }
     const newTags = ($('#new-account-tags')?.value || '').split(',').map((tag) => tag.trim()).filter(Boolean);
     if (newTags.length) await window.panelApi.accounts.updateProfile(result.account.id, { label: result.account.label, tags: newTags, hiddenInSidebar: false });
     state.accounts = await window.panelApi.accounts.list();
@@ -1025,8 +1079,8 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (action === 'manual-google-calendar') { const kind = button.dataset.kind || 'reminder'; const source = kind === 'agenda' ? (window.productivityTools?.getAgenda?.() || []).find(x => x.id === button.dataset.id) : state.reminders.find(x => x.id === button.dataset.id); if (!source) { showToast('Item não encontrado.', 'error'); return; } const result = await window.panelApi.tools.openUrl(googleCalendarTemplateUrl(source)); if (result?.ok) showToast('Google Agenda aberto com o evento preenchido. Confirme o salvamento no navegador.'); else showToast('Não foi possível abrir o Google Agenda.', 'error'); return; }
-  if (action === 'unlock-app') { const result = await window.panelApi.lock.verify($('#unlock-password')?.value || ''); if (!result.ok) { showToast('Senha incorreta.', 'error'); return; } appLocked = false; closeDialog(); resetLockTimer(); showToast('Painel desbloqueado.'); return; }
-  if (action === 'save-app-lock') { const result = await window.panelApi.lock.configure($('#app-lock-password')?.value || ''); if (!result.ok) { showToast(result.reason === 'password_too_short' ? 'Use pelo menos 6 caracteres.' : 'Não foi possível configurar o bloqueio.', 'error'); return; } appLockStatus = await window.panelApi.lock.status(); render(); showToast(appLockStatus.configured ? 'Bloqueio por senha ativado.' : 'Bloqueio por senha desativado.'); return; }
+  if (action === 'unlock-app') { const result = await window.panelApi.lock.verify($('#unlock-password')?.value || ''); if (!result.ok) { if (result.reason === 'locked_out') showToast(`Muitas tentativas incorretas. Aguarde ${Math.ceil((result.retryAfterMs || 0) / 1000)} s e tente novamente.`, 'error'); else if (result.reason === 'app_locked') showToast('O painel está bloqueado.', 'error'); else showToast(`Senha incorreta.${result.attemptsLeft != null ? ` Restam ${result.attemptsLeft} tentativa(s).` : ''}`, 'error'); return; } closeDialog(); resetLockTimer(); showToast('Painel desbloqueado.'); await completeUnlock(); return; }
+  if (action === 'save-app-lock') { const result = await window.panelApi.lock.configure($('#app-lock-password')?.value || ''); if (!result.ok) { showToast(result.reason === 'password_too_short' ? 'Use pelo menos 8 caracteres.' : 'Não foi possível configurar o bloqueio.', 'error'); return; } appLockStatus = await window.panelApi.lock.status(); render(); showToast(appLockStatus.configured ? 'Bloqueio por senha ativado.' : 'Bloqueio por senha desativado.'); return; }
   if (action === 'use-system-theme') { try { localStorage.removeItem('panel-theme'); } catch {} state.theme = state.systemTheme || 'light'; applyTheme(state.theme, false); window.panelApi.theme?.set('system'); showToast('Tema automático do Windows ativado.'); return; }
   if (action === 'google-configure') { const result = await window.panelApi.google.configure($('#google-client-id')?.value, $('#google-client-secret')?.value); showToast(result.ok ? 'Credenciais Google protegidas e salvas.' : 'Informe o Client ID e o Client Secret.', result.ok ? '' : 'error'); if (result.ok) { state.googleStatus = await window.panelApi.google.status(); render(); } return; }
   if (action === 'google-connect') { const result = await window.panelApi.google.connect(); if (result.ok) showToast('A janela do Google foi aberta. Conclua a autorização para voltar ao painel.'); else showToast(result.reason === 'missing_credentials' ? 'Salve primeiro as credenciais OAuth do Google.' : 'Não foi possível iniciar o login Google.', 'error'); return; }
@@ -1058,7 +1112,7 @@ document.addEventListener('click', async (event) => {
     const password = $('#backup-passphrase')?.value || '', confirmation = $('#backup-passphrase-confirm')?.value || '';
     if (password.length < 12 || password.length > 128) { showToast('A frase secreta precisa ter entre 12 e 128 caracteres.', 'error'); return; }
     if (password !== confirmation) { showToast('As frases secretas não coincidem.', 'error'); return; }
-    const result = await window.panelApi.backup.export({ responses: state.responses, reminders: state.reminders, activity: state.activity, agenda: state.agenda, notifications: state.notifications, diagnostics: state.diagnostics }, password);
+    const result = await window.panelApi.backup.export(backupPayload(), password);
     $('#backup-passphrase').value = ''; $('#backup-passphrase-confirm').value = '';
     if (result.ok) { try { localStorage.setItem('last-backup-at', new Date().toISOString()); } catch {} closeDialog(); showToast('Backup cifrado exportado. Guarde a frase secreta separadamente.'); }
     else if (result.reason !== 'cancelled') showToast('Não foi possível exportar o backup.', 'error');
@@ -1068,17 +1122,35 @@ document.addEventListener('click', async (event) => {
   if (action === 'backup-restore-confirm') {
     const password = $('#restore-passphrase')?.value || '';
     if (password.length < 12 || password.length > 128) { showToast('Informe a frase secreta usada no backup (mínimo 12 caracteres).', 'error'); return; }
-    const result = await window.panelApi.backup.restore(password);
+    const result = await window.panelApi.backup.restore(password, backupPayload());
     if ($('#restore-passphrase')) $('#restore-passphrase').value = '';
     if (result.ok) {
-      state.accounts = result.accounts; state.responses = result.responses; state.reminders = result.reminders; state.activity = result.activity; state.agenda = result.agenda || []; state.notifications = result.notifications || []; state.diagnostics = result.diagnostics || [];
-      window.salesTools?.replaceData?.(result.leads, result.notes); window.productivityTools?.replaceData?.({ agenda: state.agenda, notifications: state.notifications, diagnostics: state.diagnostics });
-      state.secureStorageAvailable = true; state.vaultCanWrite = true; state.vaultState = 'loaded'; state.vaultWriteWarned = false;
-      try { localStorage.removeItem('approved-response-library'); } catch {}
-      state.selectedAccountId = state.accounts[0]?.id || ''; closeDialog(); render(); showToast('Backup restaurado. Pareie novamente os números que não tenham sessão local.');
-    } else if (result.reason === 'account_limit_conflict') showToast('A restauração excederia o limite de 8 perfis. Remova um perfil e tente novamente.', 'error');
+      applyBackupResult(result); closeDialog(); render();
+      showToast(result.cookiesRejected ? `Backup restaurado. ${result.cookiesRejected} cookie(s) fora de *.whatsapp.com foram ignorados. Para voltar, use "Desfazer última restauração" em Configurações.` : 'Backup restaurado. Se alguma sessão não recuperar o login, pareie novamente com QR Code. Para voltar, use "Desfazer última restauração" em Configurações.');
+    } else if (result.reason === 'account_limit_conflict') showToast(`A restauração excederia o limite de ${state.maxAccounts} perfis. Remova um perfil e tente novamente.`, 'error');
     else if (result.reason === 'wrong_passphrase') showToast('Frase secreta incorreta ou arquivo alterado. Os dados não foram restaurados.', 'error');
+    else if (result.reason === 'snapshot_failed') showToast('Não foi possível salvar o snapshot de segurança; a restauração foi abortada e nada foi alterado.', 'error');
     else if (result.reason !== 'cancelled') showToast('Arquivo de backup inválido ou não pôde ser lido.', 'error');
+    return;
+  }
+  if (action === 'backup-undo') {
+    const status = await window.panelApi.backup.snapshotStatus();
+    if (!status?.hasSnapshot) { showToast('Nenhuma restauração para desfazer.', 'warn'); return; }
+    openDialog(`<h2>Desfazer última restauração</h2><p>Volta o painel ao estado anterior à última restauração (snapshot de ${when(status.createdAt)}). Digite a mesma frase secreta usada na restauração.</p>
+      <div class="field"><label for="undo-passphrase">Frase secreta</label><input id="undo-passphrase" type="password" minlength="12" maxlength="128" autocomplete="current-password"></div>
+      <div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="backup-undo-confirm">Desfazer restauração</button></div>`);
+    $('#undo-passphrase').focus();
+    return;
+  }
+  if (action === 'backup-undo-confirm') {
+    const password = $('#undo-passphrase')?.value || '';
+    if (password.length < 12 || password.length > 128) { showToast('Informe a frase secreta usada na restauração (mínimo 12 caracteres).', 'error'); return; }
+    const result = await window.panelApi.backup.undoRestore(password);
+    if ($('#undo-passphrase')) $('#undo-passphrase').value = '';
+    if (result.ok) { applyBackupResult(result); closeDialog(); render(); showToast('Restauração desfeita. O painel voltou ao estado anterior.'); }
+    else if (result.reason === 'no_snapshot') showToast('Nenhuma restauração para desfazer.', 'error');
+    else if (result.reason === 'wrong_passphrase') showToast('Frase secreta incorreta ou snapshot alterado.', 'error');
+    else showToast('Não foi possível desfazer a restauração.', 'error');
     return;
   }
   if (action === 'check-updates') {
@@ -1184,7 +1256,12 @@ positionPad.addEventListener('pointerup', async () => { if (!draggingPosition) r
 
 async function syncGoogleItem(item, kind, operation = 'upsert') {
   if (!item || !state.googleStatus?.connected) return item;
-  try { const result = await window.panelApi.google.sync(item, kind, operation); if (result?.googleEventId && item.googleEventId !== result.googleEventId) item.googleEventId = result.googleEventId; if (result?.ok === false) showToast('Não foi possível sincronizar com o Google Agenda.', 'warn'); } catch { showToast('Google Agenda indisponível; o item foi salvo localmente.', 'warn'); }
+  try {
+    const result = await window.panelApi.google.sync(item, kind, operation);
+    if (result?.googleEventId && item.googleEventId !== result.googleEventId) item.googleEventId = result.googleEventId;
+    if (result?.reason === 'google_unauthorized') { state.googleStatus = await window.panelApi.google.status(); showToast('Google Agenda: sua conta foi desconectada. Reconecte nas Configurações.', 'error'); }
+    else if (result?.ok === false && !result?.queued) showToast('Não foi possível sincronizar com o Google Agenda.', 'warn');
+  } catch { showToast('Google Agenda indisponível; o item foi salvo localmente.', 'warn'); }
   return item;
 }
 
@@ -1192,6 +1269,13 @@ async function pullGoogleChanges() {
   if (!state.googleStatus?.connected || !window.panelApi.google.pull) return;
   try {
     const changes = await window.panelApi.google.pull();
+    // pull() devolve erro estruturado {ok:false, reason} em vez de lançar:
+    // 401 pede reautenticação, rate limit/5xx pedem nova tentativa depois.
+    if (!Array.isArray(changes)) {
+      if (changes?.reason === 'google_unauthorized') { state.googleStatus = await window.panelApi.google.status(); showToast('Google Agenda: sua conta foi desconectada. Reconecte nas Configurações.', 'error'); }
+      else if (changes?.reason) showToast('Não foi possível atualizar o Google Agenda agora; tento de novo no próximo ciclo.', 'warn');
+      return;
+    }
     let changed = false;
     for (const item of changes || []) {
       const list = item.kind === 'agenda' ? (window.productivityTools?.getAgenda?.() || []) : state.reminders;
@@ -1209,8 +1293,33 @@ async function pullGoogleChanges() {
     state.googleStatus = await window.panelApi.google.status();
   } catch {}
 }
-function showAppLock() { appLocked = true; void window.panelApi.lock.engage?.(); openDialog(`<h2>Painel bloqueado</h2><p>Informe a senha para continuar.</p><div class="field"><label for="unlock-password">Senha</label><input id="unlock-password" type="password" autocomplete="current-password"></div><div class="dialog-actions"><button class="btn btn-primary" data-action="unlock-app">Desbloquear</button></div>`); $('#unlock-password')?.focus(); }
+function clearSensitiveState() {
+  // Fase 3 (A-02): ao engajar o bloqueio, nenhum dado sensível fica em memória
+  // nem no DOM. O desbloqueio recarrega tudo via loadSensitiveData().
+  state.accounts = []; state.responses = []; state.reminders = []; state.agenda = [];
+  state.notifications = []; state.diagnostics = []; state.activity = [];
+  state.sessionStatuses = {}; state.messageStats = {}; state.unreadCounts = {};
+  state.selectedAccountId = ''; state.visibleAccountIds = [];
+  content.innerHTML = '';
+  renderSessionNav();
+}
+function showAppLock() {
+  appLocked = true;
+  clearSensitiveState();
+  void window.panelApi.lock.engage?.();
+  // Backdrop opaco (Fase 3, A-02): nada do conteúdo atrás do diálogo fica visível.
+  dialog.classList.add('app-lock-dialog');
+  if (dialog.open) closeDialog();
+  openDialog(`<h2>Painel bloqueado</h2><p>Informe a senha para continuar.</p><div class="field"><label for="unlock-password">Senha</label><input id="unlock-password" type="password" autocomplete="current-password"></div><div class="dialog-actions"><button class="btn btn-primary" data-action="unlock-app">Desbloquear</button></div>`);
+  $('#unlock-password')?.focus();
+}
 function resetLockTimer() { if (!appLockStatus.configured || !state.preferences.lockAfterMinutes) return; clearTimeout(lockIdleTimer); lockIdleTimer = setTimeout(() => { if (!appLocked) showAppLock(); }, state.preferences.lockAfterMinutes * 60000); }
+async function completeUnlock() {
+  // Chamado após verify() com sucesso: o main já liberou o gate IPC.
+  appLocked = false;
+  dialog.classList.remove('app-lock-dialog');
+  await loadSensitiveData();
+}
 async function checkDueReminders() {
   const now = Date.now();
   const due = state.reminders.filter((item) => !item.completed && !item.paused && !item.notifiedAt && Date.parse(item.at) <= now);
@@ -1223,6 +1332,57 @@ async function checkDueReminders() {
   state.activity = state.activity.slice(0, 300);
   await persistActivity();
   if (state.page === 'reminders') render();
+}
+async function loadSensitiveData() {
+  // Fase 3 (A-02): só roda com o painel desbloqueado. É recarregável: o
+  // bloqueio por senha ou por ociosidade limpa o estado e o desbloqueio volta aqui.
+  const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus] = await Promise.all([
+    window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),
+    window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status()
+  ]);
+  appLockStatus = await window.panelApi.lock.status(); state.googleStatus = googleStatus || state.googleStatus; state.accounts = accounts; state.selectedAccountId = accounts[0]?.id || ''; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
+  state.sessionStatuses = statuses || {}; state.unreadCounts = unreadCounts || {}; state.messageStats = messageStats || {};
+  state.mediaSystemStatus = mediaSystemStatus || state.mediaSystemStatus;
+  state.maxAccounts = Number(appStatus.maxAccounts) || 32;
+  const savedResponses = Array.isArray(vault.value?.responses) ? vault.value.responses : [];
+  const legacyResponses = loadResponses();
+  state.responses = savedResponses.length || !legacyResponses.length ? savedResponses : legacyResponses;
+  const seededWelcome = ensureWelcomeResponse();
+  state.reminders = Array.isArray(vault.value?.reminders) ? vault.value.reminders : []; state.agenda = Array.isArray(vault.value?.agenda) ? vault.value.agenda : []; state.notifications = Array.isArray(vault.value?.notifications) ? vault.value.notifications : []; state.diagnostics = Array.isArray(vault.value?.diagnostics) ? vault.value.diagnostics : [];
+  state.preferences = { ...state.preferences, ...preferences };
+  const versionLabel = document.getElementById('app-version');
+  if (versionLabel && appStatus.version) versionLabel.textContent = `Painel local · ${appStatus.version}`;
+  const hasManualTheme = Boolean(readUiPreference('panel-theme', ''));
+  if (!hasManualTheme) state.theme = appStatus.systemTheme === 'dark' ? 'dark' : 'light';
+  applyTheme(state.theme, false); if (!hasManualTheme) window.panelApi.theme?.set('system');
+  state.viewLayout = appStatus.viewLayout || state.viewLayout; state.viewLayout.zoomByAccount = state.viewLayout.zoomByAccount || {}; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
+  state.activity = Array.isArray(vault.value?.activity) ? vault.value.activity : [];
+  state.systemTheme = appStatus.systemTheme || 'light';
+  if (!toolsInitialized) { window.salesTools?.init?.(state, vault.value || {}); window.productivityTools?.init?.(state, vault.value || {}); toolsInitialized = true; }
+  else { window.salesTools?.replaceData?.(vault.value?.leads, vault.value?.notes); window.productivityTools?.replaceData?.({ agenda: state.agenda, notifications: state.notifications, diagnostics: state.diagnostics }); }
+  state.secureStorageAvailable = Boolean(vault.secureStorageAvailable && appStatus.secureStorageAvailable);
+  state.vaultCanWrite = Boolean(vault.canWrite && state.secureStorageAvailable);
+  state.vaultState = vault.state || 'unavailable';
+  if (savedResponses.length || !legacyResponses.length) { try { localStorage.removeItem('approved-response-library'); } catch {} }
+  else if (state.vaultCanWrite) void persistResponses().then((saved) => { if (saved) { try { localStorage.removeItem('approved-response-library'); } catch {} } });
+  if (seededWelcome && state.vaultCanWrite) void persistResponses();
+  applyShellLayout();
+  if (state.vaultState === 'corrupt') showToast('Não consegui descriptografar o cofre; gravações bloqueadas para preservar os dados existentes.', 'error');
+  else if (!state.secureStorageAvailable) showToast('Cofre cifrado indisponível: respostas, lembretes e histórico não poderão ser salvos.', 'warn');
+  render();
+  rendererReady = true;
+  pendingReminderOpens.splice(0).forEach(receiveReminderOpen);
+  pendingReminderCommands.splice(0).forEach(receiveReminderCommand);
+  resetLockTimer();
+  void window.panelApi.accounts.restoreSaved().then(async () => {
+    if (appLocked) return;
+    state.unreadCounts = await window.panelApi.accounts.unread();
+    renderSessionNav();
+    if (['accounts', 'overview'].includes(state.page)) scheduleRender(150);
+  }).catch(() => showToast('Não foi possível restaurar algumas sessões em segundo plano.', 'warn'));
+  void checkDueReminders();
+  if (!googlePollTimer) { googlePollTimer = setInterval(() => { if (!document.hidden && !appLocked) void pullGoogleChanges(); }, 30000); googlePollTimer.unref?.(); }
+  if (!reminderPollTimer) { reminderPollTimer = setInterval(() => { if (!document.hidden && !appLocked) void checkDueReminders(); }, 20000); reminderPollTimer.unref?.(); }
 }
 async function init() {
   const hasManualTheme = Boolean(readUiPreference('panel-theme', ''));
@@ -1238,33 +1398,12 @@ async function init() {
   state.quickLinks = loadQuickLinks();
   state.quickLinkGroups = loadQuickLinkGroups();
   applyTheme(state.theme, hasManualTheme); applyAccent(state.accentColor, state.accentIntensity, false); if (!hasManualTheme) window.panelApi.theme?.set('system'); applyShellLayout();
-  const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus] = await Promise.all([
-    window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),
-    window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status()
-  ]);
-  appLockStatus = await window.panelApi.lock.status(); state.googleStatus = googleStatus || state.googleStatus; state.accounts = accounts; state.selectedAccountId = accounts[0]?.id || ''; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
-  state.sessionStatuses = statuses || {}; state.unreadCounts = unreadCounts || {}; state.messageStats = messageStats || {};
-  state.mediaSystemStatus = mediaSystemStatus || state.mediaSystemStatus;
-  const savedResponses = Array.isArray(vault.value?.responses) ? vault.value.responses : [];
-  const legacyResponses = loadResponses();
-  state.responses = savedResponses.length || !legacyResponses.length ? savedResponses : legacyResponses;
-  state.reminders = Array.isArray(vault.value?.reminders) ? vault.value.reminders : []; state.agenda = Array.isArray(vault.value?.agenda) ? vault.value.agenda : []; state.notifications = Array.isArray(vault.value?.notifications) ? vault.value.notifications : []; state.diagnostics = Array.isArray(vault.value?.diagnostics) ? vault.value.diagnostics : [];
-  state.preferences = { ...state.preferences, ...preferences };
-  const versionLabel = document.getElementById('app-version');
-  if (versionLabel && appStatus.version) versionLabel.textContent = `Painel local · ${appStatus.version}`;
-  if (!hasManualTheme) state.theme = appStatus.systemTheme === 'dark' ? 'dark' : 'light';
-  applyTheme(state.theme, false); if (!hasManualTheme) window.panelApi.theme?.set('system');
-  state.viewLayout = appStatus.viewLayout || state.viewLayout; state.viewLayout.zoomByAccount = state.viewLayout.zoomByAccount || {}; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
-  state.activity = Array.isArray(vault.value?.activity) ? vault.value.activity : [];
-  window.salesTools?.init?.(state, vault.value || {}); window.productivityTools?.init?.(state, vault.value || {});
-  state.secureStorageAvailable = Boolean(vault.secureStorageAvailable && appStatus.secureStorageAvailable);
-  state.vaultCanWrite = Boolean(vault.canWrite && state.secureStorageAvailable);
-  state.vaultState = vault.state || 'unavailable';
-  if (savedResponses.length || !legacyResponses.length) { try { localStorage.removeItem('approved-response-library'); } catch {} }
-  else if (state.vaultCanWrite) void persistResponses().then((saved) => { if (saved) { try { localStorage.removeItem('approved-response-library'); } catch {} } });
-  window.panelApi.onExtensionLoadError((payload) => showToast(`A extensão “${payload.name}” não carregou nesta sessão.`, 'warn'));
-  window.panelApi.onSessionMetrics((payload) => { if (payload?.accountId) { state.messageStats[payload.accountId] = payload.messageStats || {}; if (['overview','accounts','health','commercial-dashboard'].includes(state.page)) scheduleRender(150); } });
+  // Assinaturas de eventos (uma única vez): enquanto bloqueado, nenhum evento
+  // do main popula o estado do renderer (Fase 3, A-02).
+  window.panelApi.onExtensionLoadError((payload) => { if (appLocked) return; showToast(`A extensão “${payload.name}” não carregou nesta sessão.`, 'warn'); });
+  window.panelApi.onSessionMetrics((payload) => { if (appLocked || !payload?.accountId) return; state.messageStats[payload.accountId] = payload.messageStats || {}; if (['overview','accounts','health','commercial-dashboard'].includes(state.page)) scheduleRender(150); });
   window.panelApi.onSessionStatus((payload) => {
+    if (appLocked) return;
     const previousState = state.sessionStatuses[payload.accountId]?.state;
     state.sessionStatuses[payload.accountId] = payload;
     renderSessionNav();
@@ -1275,45 +1414,39 @@ async function init() {
       addActivity(payload.state === 'qr' ? 'QR disponível para conectar' : 'Alerta de sessão', detail);
     }
   });
-  window.panelApi.onSessionAlertOpen((accountId) => { if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
+  window.panelApi.onSessionAlertOpen((accountId) => { if (appLocked) return; if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
   window.panelApi.onUnreadCount((payload) => {
+    if (appLocked) return;
     state.unreadCounts[payload.accountId] = payload.count;
     renderSessionNav();
     if (['accounts', 'overview'].includes(state.page)) scheduleRender(150);
   });
-  window.panelApi.onUnreadOpen((accountId) => { if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
-  window.panelApi.onWhatsAppNotification((payload) => { window.productivityTools?.addWhatsAppNotification?.(payload); });
-
-  window.panelApi.onSessionError((payload) => showToast(payload.exhausted ? 'A sessão não se recuperou após várias tentativas. Abra o perfil para tentar novamente.' : 'A sessão caiu; recuperação automática iniciada.', 'warn'));
-  window.panelApi.onUpdateEvent((payload) => { state.updateInfo = { ...payload }; if (state.page === 'settings') render(); });
-  window.panelApi.onMemoryGuard?.((payload) => showToast(`Memória acima do limite (${payload.limitMb} MB); ${payload.suspended} sessão(ões) inativa(s) foram suspensa(s).`, 'warn'));
-  state.systemTheme = appStatus.systemTheme || 'light'; window.panelApi.onSystemTheme?.((theme) => { state.systemTheme = theme; if (!readUiPreference('panel-theme', '')) { state.theme = theme; applyTheme(theme, false); } });
-  ['pointerdown', 'keydown', 'mousemove'].forEach(type => document.addEventListener(type, resetLockTimer, { passive: true })); resetLockTimer();
-  if (appLockStatus.configured) { await window.panelApi.lock.engage?.(); setTimeout(showAppLock, 0); }
-  googlePollTimer = setInterval(() => { if (!document.hidden && !appLocked) void pullGoogleChanges(); }, 30000);
-  googlePollTimer.unref?.();
-  if (state.vaultState === 'corrupt') showToast('Não consegui descriptografar o cofre; gravações bloqueadas para preservar os dados existentes.', 'error');
-  else if (!state.secureStorageAvailable) showToast('Cofre cifrado indisponível: respostas, lembretes e histórico não poderão ser salvos.', 'warn');
-  render();
-  rendererReady=true;
-  pendingReminderOpens.splice(0).forEach(receiveReminderOpen);
-  pendingReminderCommands.splice(0).forEach(receiveReminderCommand);
-  void window.panelApi.accounts.restoreSaved().then(async () => {
-    state.unreadCounts = await window.panelApi.accounts.unread();
-    renderSessionNav();
-    if (['accounts', 'overview'].includes(state.page)) scheduleRender(150);
-  }).catch(() => showToast('Não foi possível restaurar algumas sessões em segundo plano.', 'warn'));
-  void checkDueReminders();
-  reminderPollTimer = setInterval(() => { if (!document.hidden && !appLocked) void checkDueReminders(); }, 20000);
-  reminderPollTimer.unref?.();
+  window.panelApi.onUnreadOpen((accountId) => { if (appLocked) return; if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
+  window.panelApi.onWhatsAppNotification((payload) => { if (appLocked) return; window.productivityTools?.addWhatsAppNotification?.(payload); });
+  window.panelApi.onSessionError((payload) => { if (appLocked) return; showToast(payload.exhausted ? 'A sessão não se recuperou após várias tentativas. Abra o perfil para tentar novamente.' : 'A sessão caiu; recuperação automática iniciada.', 'warn'); });
+  window.panelApi.onUpdateEvent((payload) => { if (appLocked) return; state.updateInfo = { ...payload }; if (state.page === 'settings') render(); });
+  window.panelApi.onMemoryGuard?.((payload) => { if (appLocked) return; showToast(`Memória acima do limite (${payload.limitMb} MB); ${payload.suspended} sessão(ões) inativa(s) foram suspensa(s).`, 'warn'); });
+  window.panelApi.onSystemTheme?.((theme) => { state.systemTheme = theme; if (!readUiPreference('panel-theme', '')) { state.theme = theme; applyTheme(theme, false); } });
+  ['pointerdown', 'keydown', 'mousemove'].forEach(type => document.addEventListener(type, resetLockTimer, { passive: true }));
+  // Fase 3 (A-02): o bloqueio é checado ANTES de qualquer carga sensível.
+  appLockStatus = await window.panelApi.lock.status();
+  if (appLockStatus.configured) {
+    appLocked = true;
+    await window.panelApi.lock.engage?.();
+    showAppLock();
+    return;
+  }
+  await loadSensitiveData();
 }
 function receiveReminderOpen(payload){
+  if(appLocked)return;
   if(!rendererReady){pendingReminderOpens.push(payload);return;}
   if(payload?.mode==='edit'&&payload?.id){go('reminders');const item=state.reminders.find(reminder=>reminder.id===payload.id);if(item)reminderDialog(item);return;}
   if(payload?.accountId&&state.accounts.some(account=>account.id===payload.accountId))void openEmbeddedSession(payload.accountId);
   else go('reminders');
 }
 function receiveReminderCommand(payload){
+  if(appLocked)return;
   if(!rendererReady){pendingReminderCommands.push(payload);return;}
   if(!payload?.id||!payload?.action)return;
   if(payload.action==='edit-reminder'){go('reminders');const item=state.reminders.find(reminder=>reminder.id===payload.id);if(item)reminderDialog(item);return;}
