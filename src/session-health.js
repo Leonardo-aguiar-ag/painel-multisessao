@@ -8,6 +8,13 @@ function isUrlPasteShortcut(input = {}, clipboardText = '') {
   const paste = input.type === 'keyDown' && key === 'v' && (input.control || input.meta) && !input.alt && !input.shift;
   return paste && /^https?:\/\/\S+$/i.test(String(clipboardText).trim());
 }
+// Decide se colar uma URL deve trocar a vista para o modo computador.
+// A troca em si é agendada fora do evento de colar (ver main.js): o resize
+// síncrono no meio da colagem pode disputar com a geração da prévia de link
+// do WhatsApp Web.
+function shouldSwitchToDesktopOnUrlPaste(input = {}, clipboardText = '', mode = '') {
+  return isUrlPasteShortcut(input, clipboardText) && String(mode) !== 'desktop';
+}
 // Atribuição de memória por conta (M-07): cruza o pid do renderer de cada
 // WebContentsView com `app.getAppMetrics()` (que traz pid +
 // memory.workingSetSize). Dois WebContents podem compartilhar o mesmo
@@ -106,4 +113,4 @@ async function restoreSessionsInBatches(accounts, openFn, concurrency = 3) {
   }
   return { ok: failed.length === 0, restored, failed };
 }
-module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };
+module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };

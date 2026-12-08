@@ -1,6 +1,14 @@
 # Changelog — Painel Multi-sessão
 
-## [0.22.14] — não lançada
+## [0.22.15] — não lançada
+
+- Colar um link não troca mais o layout no meio do evento de colar: a
+  mudança para o modo computador agora é adiada para fora do evento, para
+  não disputar com a geração da prévia de link do WhatsApp Web. A colagem
+  em si nunca foi impedida. Nova cobertura de teste para a decisão
+  (`shouldSwitchToDesktopOnUrlPaste`).
+
+## [0.22.14] — lançada em 08/12/2026
 
 Auditoria, correção e estabilização do painel (8 fases), sobre a versão
 0.22.13. Nenhuma funcionalidade foi removida; as mudanças abaixo são
