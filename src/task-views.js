@@ -65,7 +65,7 @@
     const days = Array.from({ length: 7 }, (_, index) => {
       const day = new Date(monday); day.setDate(monday.getDate() + index); const key = dateKey(day);
       const entries = items.filter(item => dateKey(atOf(item)) === key).sort((a,b) => new Date(atOf(a))-new Date(atOf(b)));
-      return `<section class="week-day card" data-week-date="${key}" data-action="${esc(actionPrefix)}-week-drop" ondragover="event.preventDefault()"><header><strong>${esc(new Intl.DateTimeFormat('pt-BR',{weekday:'short'}).format(day))}</strong><span>${day.getDate()}/${day.getMonth()+1}</span></header><div class="week-day-items">${entries.map(item => `<article class="week-task status-${esc(statusOf(item))}" draggable="true" data-week-task-id="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'}).format(new Date(atOf(item))))}</small></article>`).join('') || '<span class="muted">Livre</span>'}</div></section>`;
+      return `<section class="week-day card" data-week-date="${key}" data-action="${esc(actionPrefix)}-week-drop"><header><strong>${esc(new Intl.DateTimeFormat('pt-BR',{weekday:'short'}).format(day))}</strong><span>${day.getDate()}/${day.getMonth()+1}</span></header><div class="week-day-items">${entries.map(item => `<article class="week-task status-${esc(statusOf(item))}" draggable="true" data-week-task-id="${esc(item.id)}"><strong>${esc(item.title)}</strong><small>${esc(new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit'}).format(new Date(atOf(item))))}</small></article>`).join('') || '<span class="muted">Livre</span>'}</div></section>`;
     }).join('');
     return `<section class="week-board">${days}</section>`;
   }
