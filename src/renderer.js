@@ -3,7 +3,7 @@ const content = $('#page-content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
 const appShell = $('.app-shell');
-const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', automations: 'Automações locais', 'quick-links': 'Links Rápidos' };
+const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
 const state = {
   page: 'overview', accounts: [], selectedAccountId: '', focusMode: false, responseProfileFilter: 'all',
   viewLayout: { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3 },
@@ -1230,7 +1230,7 @@ async function init() {
   if (savedResponses.length || !legacyResponses.length) { try { localStorage.removeItem('approved-response-library'); } catch {} }
   else if (state.vaultCanWrite) void persistResponses().then((saved) => { if (saved) { try { localStorage.removeItem('approved-response-library'); } catch {} } });
   window.panelApi.onExtensionLoadError((payload) => showToast(`A extensão “${payload.name}” não carregou nesta sessão.`, 'warn'));
-  window.panelApi.onSessionMetrics((payload) => { if (payload?.accountId) { state.messageStats[payload.accountId] = payload.messageStats || {}; if (['overview','accounts','health'].includes(state.page)) scheduleRender(150); } });
+  window.panelApi.onSessionMetrics((payload) => { if (payload?.accountId) { state.messageStats[payload.accountId] = payload.messageStats || {}; if (['overview','accounts','health','commercial-dashboard'].includes(state.page)) scheduleRender(150); } });
   window.panelApi.onSessionStatus((payload) => {
     const previousState = state.sessionStatuses[payload.accountId]?.state;
     state.sessionStatuses[payload.accountId] = payload;

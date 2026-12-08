@@ -110,7 +110,7 @@
       street: String(input.street || '').trim().slice(0, 180), number: String(input.number || '').trim().slice(0, 30),
       complement: String(input.complement || '').trim().slice(0, 100), neighborhood: String(input.neighborhood || '').trim().slice(0, 100),
       city: String(input.city || '').trim().slice(0, 100), state: String(input.state || '').trim().slice(0, 2).toUpperCase(),
-      stage: STAGES.includes(input.stage) ? input.stage : 'Novo', notes: String(input.notes || '').trim().slice(0, 1500),
+      stage: STAGES.includes(input.stage) ? input.stage : 'Novo', responsible: String(input.responsible || '').trim().slice(0, 100), notes: String(input.notes || '').trim().slice(0, 1500),
       checklist, calls, createdAt: String(input.createdAt || new Date().toISOString()).slice(0, 40), updatedAt: new Date().toISOString()
     };
   }
@@ -160,7 +160,7 @@
     return normalizeLead({
       ...prior, id: id || uid(), name: $('#lead-name')?.value, stage: $('#lead-stage')?.value,
       phone: $('#lead-phone')?.value, email: $('#lead-email')?.value, cpf: $('#lead-cpf')?.value,
-      cnpj: $('#lead-cnpj')?.value, company: $('#lead-company')?.value, cep: $('#lead-cep')?.value,
+      cnpj: $('#lead-cnpj')?.value, company: $('#lead-company')?.value, responsible: $('#lead-responsible')?.value, cep: $('#lead-cep')?.value,
       street: $('#lead-street')?.value, number: $('#lead-number')?.value, complement: $('#lead-complement')?.value,
       neighborhood: $('#lead-neighborhood')?.value, city: $('#lead-city')?.value, state: $('#lead-state')?.value,
       checklist, notes: $('#lead-notes')?.value, calls: prior?.calls || [], createdAt: prior?.createdAt || new Date().toISOString()

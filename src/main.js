@@ -11,7 +11,7 @@ const { Worker } = require('node:worker_threads');
 const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
-const { recoveryDelay, canRecover, isTransientNavigationError } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -853,7 +853,14 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       const count = parseTitleUnread(title);
       if (count !== null) updateUnreadCount(id, count);
     });
-    view.webContents.on('before-input-event', () => touchSessionActivity(id));
+    view.webContents.on('before-input-event', (_event, input) => {
+      touchSessionActivity(id);
+      if (isUrlPasteShortcut(input, clipboard.readText()) && viewLayout.mode !== 'desktop') {
+        viewLayout.mode = 'desktop';
+        persistLayout();
+        updateViewBounds();
+      }
+    });
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
       if (isTransientNavigationError(errorCode)) {
