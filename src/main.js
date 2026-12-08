@@ -12,7 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -912,10 +912,16 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     });
     view.webContents.on('before-input-event', (_event, input) => {
       touchSessionActivity(id);
-      if (isUrlPasteShortcut(input, clipboard.readText()) && viewLayout.mode !== 'desktop') {
-        viewLayout.mode = 'desktop';
-        persistLayout();
-        updateViewBounds();
+      if (shouldSwitchToDesktopOnUrlPaste(input, clipboard.readText(), viewLayout.mode)) {
+        // Não trocar o layout no meio do evento de colar: o resize síncrono
+        // pode disputar com a geração da prévia de link do WhatsApp Web.
+        // A colagem em si nunca é impedida — só a troca de modo é adiada.
+        setImmediate(() => {
+          if (mainWindow?.isDestroyed() || view.webContents.isDestroyed()) return;
+          viewLayout.mode = 'desktop';
+          persistLayout();
+          updateViewBounds();
+        });
       }
     });
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
