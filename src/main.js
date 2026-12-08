@@ -1344,7 +1344,7 @@ async function exportWhatsAppStorageSnapshots() {
     if (!view || view.webContents.isDestroyed()) { output.push({ accountId: account.id, localStorage: {}, indexedDb: [] }); continue; }
     try {
       const snapshot = await view.webContents.executeJavaScript(`(async()=>{
-        const localStorage = Object.fromEntries(Object.keys(window.localStorage||{}).slice(0,500).map(k=>[k,String(localStorage.getItem(k)||'').slice(0,20000)]));
+        const localStorage = Object.fromEntries(Object.keys(window.localStorage||{}).slice(0,200).map(k=>[k,String(localStorage.getItem(k)||'').slice(0,10000)]));
         const indexedDb = [];
         if (indexedDB.databases) for (const db of await indexedDB.databases()) indexedDb.push({name: String(db.name||'').slice(0,160), version: Number(db.version)||1});
         return {localStorage,indexedDb};
@@ -1359,7 +1359,7 @@ async function restoreWhatsAppStorageSnapshots(entries) {
   for (const item of entries.slice(0, MAX_ACCOUNTS)) {
     const view = waViews.get(item.accountId);
     if (!item?.localStorage || typeof item.localStorage !== 'object') continue;
-    const values = Object.fromEntries(Object.entries(item.localStorage).slice(0,500).map(([k,v])=>[String(k).slice(0,200),String(v).slice(0,20000)]));
+    const values = Object.fromEntries(Object.entries(item.localStorage).slice(0,200).map(([k,v])=>[String(k).slice(0,200),String(v).slice(0,10000)]));
     if (!view || view.webContents.isDestroyed()) { pendingSessionStorageSnapshots.set(item.accountId, values); continue; }
     try { await view.webContents.executeJavaScript(`(values=>{ for(const [k,v] of Object.entries(values)){ try{ localStorage.setItem(k,v); }catch{} } return true; })(${JSON.stringify(values)})`); } catch {}
   }
@@ -1792,6 +1792,7 @@ ipcMain.handle('backup:export', async (_event, payload = {}, passphrase) => {
     };
     backup.sessionStorage = await exportWhatsAppStorageSnapshots();
     const envelope = await runBackupWorker('encrypt', { data: backup, passphrase });
+    if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > 5 * 1024 * 1024) return { ok: false, reason: 'backup_too_large' };
     const tempPath = `${result.filePath}.tmp-${process.pid}-${crypto.randomUUID()}`;
     try {
       await fs.promises.writeFile(tempPath, JSON.stringify(envelope, null, 2), { mode: 0o600, flag: 'wx' });
