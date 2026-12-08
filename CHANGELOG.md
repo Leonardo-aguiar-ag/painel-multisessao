@@ -1,0 +1,87 @@
+# Changelog — Painel Multi-sessão
+
+## [0.22.14] — não lançada
+
+Auditoria, correção e estabilização do painel (8 fases), sobre a versão
+0.22.13. Nenhuma funcionalidade foi removida; as mudanças abaixo são
+correções e ampliações sobre a arquitetura atual.
+
+### Segurança
+
+- Bloqueio por senha passa a proteger os dados de verdade: o processo
+  principal é a autoridade, todos os IPCs que leem/alteram estado passam
+  pelo gate de bloqueio, o cofre e as contas só carregam após o desbloqueio
+  e o floater de lembretes é escondido enquanto bloqueado. Senha mínima de
+  8 caracteres e bloqueio progressivo após 5 falhas (30 s, dobrando até
+  5 min).
+- CSP mantida restritiva (sem `unsafe-inline`/`unsafe-eval`): removidos os
+  handlers e estilos inline que quebravam o arrastar-e-soltar da semana,
+  as barras do dashboard e o fallback de favicon.
+
+### Google Agenda
+
+- `pull()` com paginação completa (`nextPageToken`, até 10 páginas) e
+  `nextSyncToken` salvo só no fim; 410 com uma única nova tentativa;
+  401/403/429/5xx com backoff (até 4 tentativas, 1 s/4 s/16 s) e erros
+  estruturados `{ ok: false, reason }` sem enfileirar erros permanentes.
+- 401 limpa só os tokens (o syncToken sobrevive à reautenticação; só o
+  410 o invalida).
+
+### Backup
+
+- Formato v2: inclui sessões suspensas e o conteúdo real do IndexedDB
+  (antes só inventário), links rápidos, favoritos, preferências, layout,
+  regras de automação, atalhos, contatos/campanhas/webhookUrl e metadados
+  de extensões. Backups v1 continuam legíveis.
+- Restauração atômica com snapshot prévio cifrado e desfazer (uso único);
+  cookies só de `*.whatsapp.com` entram no backup. AES-256-GCM + scrypt
+  mantidos.
+
+### Sessões
+
+- RAM real por conta (atribuição por pid do renderer; processo
+  compartilhado é dividido e marcado, nunca integral por conta).
+- Seletores do WhatsApp Web centralizados (`WA_HEALTH_SELECTORS`) e log
+  quando nenhum seletor casa.
+- Restauração de sessões em lotes (concorrência 3) com resumo de falhas;
+  `accounts.json` tem o flush aguardado no `before-quit`.
+
+### Interface
+
+- Nomes de perfil na sidebar quebram em até 2 linhas (antes cortados no
+  meio da palavra); barra superior não corta mais controles na borda
+  direita (recolhimento progressivo em telas estreitas).
+- Mensagens de limite de perfis usam o limite real (32 cadastrados).
+- Título da janela com singular/plural de não lidas; menu padrão do
+  Electron removido da janela principal.
+
+### CRM
+
+- Mensagem de boas-vindas do Leonardo como modelo de resposta rápida
+  aprovado ("Boas-vindas — novo seguidor/cliente"), semeada uma única vez
+  por texto exato. O painel só copia o modelo; o envio continua manual.
+
+### Repositório
+
+- Versão 0.22.14 sincronizada em `package.json`, `package-lock.json` e
+  no workflow de release manual (o default estava em `v0.22.5`).
+- Executável `release/Painel-Multi-sessao-0.16.0-portable.exe` (~93 MB)
+  removido do rastreamento (o histórico do git ainda o contém; a
+  reescrita do histórico é decisão separada do Leonardo).
+- Workflow passa a rodar `npm audit --audit-level=high` (inclui o
+  Electron, antes excluído por `--omit=dev`).
+- Removido código morto: `encryptBackup`/`decryptBackup`/
+  `deriveBackupKey` (o backup usa o worker) e `src/infra-types.ts`.
+- Modelo de atualização mantido: feed genérico (`NsisUpdater`) com URL
+  configurada nas preferências; a GitHub Release serve para download
+  manual e não publica `latest.yml`.
+
+### Testes
+
+- 106 testes (`npm test`), todos passando (base: 18). `npm run check`
+  agora cobre os 16 `.js` de `src/`.
+
+## [0.22.13]
+
+- Versão auditada (produção, confirmada pelo print do Leonardo).
+- Última tag antes desta auditoria.

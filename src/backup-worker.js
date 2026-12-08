@@ -10,11 +10,13 @@ async function handle(message) {
     const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12), key = await derive(message.passphrase, salt);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const ciphertext = Buffer.concat([cipher.update(JSON.stringify(message.data), 'utf8'), cipher.final()]);
-    return { format: 'painel-multisessao-backup-encrypted', version: 1, kdf: 'scrypt-16384', cipher: 'aes-256-gcm', salt: salt.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64') };
+    return { format: 'painel-multisessao-backup-encrypted', version: 2, kdf: 'scrypt-16384', cipher: 'aes-256-gcm', salt: salt.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64') };
   }
   if (message.operation === 'decrypt') {
     const envelope = message.envelope;
-    if (envelope?.format !== 'painel-multisessao-backup-encrypted' || envelope.version !== 1 || envelope.kdf !== 'scrypt-16384' || envelope.cipher !== 'aes-256-gcm') throw new Error('invalid_backup');
+    // Fase 4: o envelope v2 cifra o dado v2; a leitura continua aceitando
+    // envelopes v1 (mesmo formato, kdf e cifra — só muda a versão).
+    if (envelope?.format !== 'painel-multisessao-backup-encrypted' || ![1, 2].includes(envelope.version) || envelope.kdf !== 'scrypt-16384' || envelope.cipher !== 'aes-256-gcm') throw new Error('invalid_backup');
     const salt = Buffer.from(String(envelope.salt || ''), 'base64'), iv = Buffer.from(String(envelope.iv || ''), 'base64'), tag = Buffer.from(String(envelope.tag || ''), 'base64'), ciphertext = Buffer.from(String(envelope.ciphertext || ''), 'base64');
     if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16 || ciphertext.length > 5 * 1024 * 1024) throw new Error('invalid_backup');
     const key = await derive(message.passphrase, salt), decipher = crypto.createDecipheriv('aes-256-gcm', key, iv); decipher.setAuthTag(tag);

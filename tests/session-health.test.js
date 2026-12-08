@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut } = require('../src/session-health');
+const fs = require('node:fs');
+const path = require('node:path');
+const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
 test('reconexão automática usa backoff limitado e para após cinco tentativas', () => {
   assert.equal(canRecover(1), true);
   assert.equal(canRecover(MAX_RECOVERY_ATTEMPTS), true);
@@ -20,4 +22,135 @@ test('colagem de URL pode restaurar a área completa da conversa', () => {
   assert.equal(isUrlPasteShortcut({ type: 'keyDown', key: 'V', control: true }, 'https://exemplo.com/proposta'), true);
   assert.equal(isUrlPasteShortcut({ type: 'keyDown', key: 'V', control: true }, 'texto comum'), false);
   assert.equal(isUrlPasteShortcut({ type: 'keyDown', key: 'V', control: true, shift: true }, 'https://exemplo.com'), false);
+});
+
+test('memória é atribuída por conta pelo pid do renderer, sem repetir o mesmo valor', () => {
+  const metrics = [
+    { pid: 101, type: 'Renderer', memoryMb: 120 },
+    { pid: 202, type: 'Renderer', memoryMb: 300 },
+    { pid: 303, type: 'Browser', memoryMb: 90 },
+  ];
+  const result = attributeMemoryByPid(metrics, new Map([['conta-a', 101], ['conta-b', 202]]));
+  assert.deepEqual(result['conta-a'], { memoryMb: 120, shared: false, sharedWith: [] });
+  assert.deepEqual(result['conta-b'], { memoryMb: 300, shared: false, sharedWith: [] });
+});
+
+test('processo renderer compartilhado entre duas contas é dividido e marcado, nunca integral para cada uma', () => {
+  const metrics = [{ pid: 101, type: 'Renderer', memoryMb: 200 }];
+  const result = attributeMemoryByPid(metrics, { 'conta-a': 101, 'conta-b': 101 });
+  assert.deepEqual(result['conta-a'], { memoryMb: 100, shared: true, sharedWith: ['conta-b'] });
+  assert.deepEqual(result['conta-b'], { memoryMb: 100, shared: true, sharedWith: ['conta-a'] });
+});
+
+test('conta sem view, pid inválido ou métrica ausente devolve null em vez de valor inventado', () => {
+  const metrics = [{ pid: 101, type: 'Renderer', memoryMb: 120 }];
+  const result = attributeMemoryByPid(metrics, new Map([['conta-a', 101], ['conta-sem-processo', 999], ['conta-pid-invalido', -1]]));
+  assert.equal(result['conta-a'].memoryMb, 120);
+  assert.equal(result['conta-sem-processo'], null);
+  assert.equal(result['conta-pid-invalido'], null);
+  // Conta sem view nem aparece no mapa de pids: o main preenche com null.
+  assert.equal(attributeMemoryByPid(metrics, new Map())['conta-ausente'], undefined);
+});
+
+test('seletores do health check são centralizados, congelados e cobrem QR/lista/mensagens', () => {
+  assert.equal(Object.isFrozen(WA_HEALTH_SELECTORS), true);
+  for (const group of Object.values(WA_HEALTH_SELECTORS)) assert.equal(Object.isFrozen(group), true);
+  assert.ok(WA_HEALTH_SELECTORS.chatList.includes('[data-testid="chat-list"]'));
+  assert.ok(WA_HEALTH_SELECTORS.chatList.includes('#pane-side'));
+  assert.ok(WA_HEALTH_SELECTORS.messageIn.some((sel) => sel.includes('.message-in')));
+  assert.ok(WA_HEALTH_SELECTORS.cellFrame.includes('[data-testid="cell-frame-container"]'));
+  assert.ok(WA_HEALTH_SELECTORS.unreadBadge.some((sel) => sel.includes('unread')));
+});
+
+test('script do health check é gerado a partir dos seletores centralizados e é JS válido', () => {
+  const script = buildWhatsAppHealthCheckScript();
+  // O JSON embutido no script, decodificado, deve ser exatamente a
+  // constante centralizada (as aspas vão escapadas no texto do script).
+  const embedded = script.match(/const S = (\{.*\});$/m)?.[1];
+  assert.ok(embedded, 'script deve embutir os seletores como JSON');
+  assert.deepEqual(JSON.parse(embedded), JSON.parse(JSON.stringify(WA_HEALTH_SELECTORS)));
+  assert.doesNotThrow(() => new Function(script));
+});
+
+test('decisão do health check: QR vence, depois lista de conversas, senão ready', () => {
+  assert.equal(decideWhatsAppHealth({ qr: true, chatList: true }), 'qr');
+  assert.equal(decideWhatsAppHealth({ qr: true, chatList: false }), 'qr');
+  assert.equal(decideWhatsAppHealth({ qr: false, chatList: true }), 'connected');
+  assert.equal(decideWhatsAppHealth({ qr: false, chatList: false }), 'ready');
+  assert.equal(decideWhatsAppHealth({}), 'ready');
+  assert.equal(decideWhatsAppHealth(null), 'ready');
+  assert.equal(decideWhatsAppHealth(undefined), 'ready');
+});
+
+test('main.js não duplica seletores do WhatsApp Web em literal: usa o gerador centralizado', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('buildWhatsAppHealthCheckScript()'), 'main deve chamar o gerador de script');
+  assert.ok(main.includes('decideWhatsAppHealth(detected)'), 'main deve usar a decisão centralizada');
+  assert.ok(main.includes("session_health_no_match"), 'main deve registrar quando nenhum seletor casa');
+  for (const group of Object.values(WA_HEALTH_SELECTORS)) {
+    for (const selector of group) assert.ok(!main.includes(selector), `main.js não deve conter o literal ${selector}`);
+  }
+});
+
+test('restauração em lotes respeita a concorrência de 3 aberturas por vez', async () => {
+  const accounts = Array.from({ length: 7 }, (_, i) => ({ id: `conta-${i + 1}` }));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const openFn = async () => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    inFlight--;
+    return { ok: true };
+  };
+  const summary = await restoreSessionsInBatches(accounts, openFn, 3);
+  assert.equal(maxInFlight, 3);
+  assert.equal(summary.ok, true);
+  assert.deepEqual(summary.restored, accounts.map((account) => account.id));
+  assert.deepEqual(summary.failed, []);
+});
+
+test('restauração em lotes resume falhas por conta sem abortar as demais', async () => {
+  const accounts = [{ id: 'ok-1' }, { id: 'falha-1' }, { id: 'ok-2' }, { id: 'falha-2' }];
+  const openFn = async (account) => {
+    if (account.id === 'falha-1') return { ok: false, reason: 'timeout' };
+    if (account.id === 'falha-2') throw new Error('view destruída');
+    return { ok: true };
+  };
+  const summary = await restoreSessionsInBatches(accounts, openFn, 3);
+  assert.equal(summary.ok, false);
+  assert.deepEqual(summary.restored, ['ok-1', 'ok-2']);
+  assert.deepEqual(summary.failed, [{ id: 'falha-1', reason: 'timeout' }, { id: 'falha-2', reason: 'view destruída' }]);
+});
+
+test('restauração em lotes com lista vazia devolve resumo de sucesso vazio', async () => {
+  const summary = await restoreSessionsInBatches([], async () => ({ ok: true }), 3);
+  assert.deepEqual(summary, { ok: true, restored: [], failed: [] });
+});
+
+test('main.js restaura com concorrência limitada e registra o bloqueio por autoSuspendInactive', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('restoreSessionsInBatches(readAccounts()'), 'main deve usar o restaurador em lotes');
+  assert.ok(!main.includes('setTimeout(resolve, 500)'), 'main não deve mais ter o intervalo sequencial de 500 ms');
+  assert.ok(main.includes("restore_saved_sessions_blocked"), 'main deve registrar o bloqueio da restauração');
+  assert.ok(main.includes("reason: 'auto_suspend_active'"), 'main deve devolver o motivo do bloqueio');
+});
+
+test('before-quit aguarda o flush de accounts.json antes de sair (B-07)', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  const handler = main.match(/app\.on\('before-quit'[\s\S]*?\n\}\);/)?.[0];
+  assert.ok(handler, 'main deve ter handler de before-quit');
+  assert.ok(handler.includes('event.preventDefault()'), 'before-quit deve adiar a saída para aguardar o flush');
+  assert.ok(handler.includes('flushAccountsWrites()'), 'before-quit deve aguardar o flush');
+  assert.ok(handler.includes('app.quit()'), 'before-quit deve retomar a saída após o flush');
+  assert.ok(handler.includes('appQuitting'), 'before-quit deve ter guarda contra loop');
+  assert.ok(handler.includes('cleanupBeforeQuit()'), 'before-quit deve manter a limpeza de timers/floater');
+  assert.ok(!handler.includes('void flushAccountsWrites()'), 'before-quit não deve descartar o flush sem await');
+  // O debounce de 120 ms continua existindo; é a janela que o flush cobre.
+  assert.ok(main.includes('}, 120)'), 'writeAccounts deve manter o debounce de 120 ms');
+  const cleanup = main.match(/function cleanupBeforeQuit\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(cleanup, 'main deve ter cleanupBeforeQuit');
+  assert.ok(cleanup.includes('clearInterval(memoryGuardTimer)'), 'limpeza deve parar o guard de memória');
+  assert.ok(cleanup.includes('clearInterval(idleGuardTimer)'), 'limpeza deve parar o guard de ociosidade');
+  assert.ok(cleanup.includes('reminderFloaterWindow.destroy()'), 'limpeza deve destruir o floater');
 });
