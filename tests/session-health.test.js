@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
+const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
 test('reconexão automática usa backoff limitado e para após cinco tentativas', () => {
   assert.equal(canRecover(1), true);
   assert.equal(canRecover(MAX_RECOVERY_ATTEMPTS), true);
@@ -22,6 +22,14 @@ test('colagem de URL pode restaurar a área completa da conversa', () => {
   assert.equal(isUrlPasteShortcut({ type: 'keyDown', key: 'V', control: true }, 'https://exemplo.com/proposta'), true);
   assert.equal(isUrlPasteShortcut({ type: 'keyDown', key: 'V', control: true }, 'texto comum'), false);
   assert.equal(isUrlPasteShortcut({ type: 'keyDown', key: 'V', control: true, shift: true }, 'https://exemplo.com'), false);
+});
+
+test('troca para o modo computador só quando cola URL fora do modo computador', () => {
+  const paste = { type: 'keyDown', key: 'V', control: true };
+  assert.equal(shouldSwitchToDesktopOnUrlPaste(paste, 'https://exemplo.com/proposta', 'mobile'), true);
+  assert.equal(shouldSwitchToDesktopOnUrlPaste(paste, 'https://exemplo.com/proposta', 'desktop'), false);
+  assert.equal(shouldSwitchToDesktopOnUrlPaste(paste, 'texto comum', 'mobile'), false);
+  assert.equal(shouldSwitchToDesktopOnUrlPaste({ type: 'keyDown', key: 'V', control: true, shift: true }, 'https://exemplo.com', 'mobile'), false);
 });
 
 test('memória é atribuída por conta pelo pid do renderer, sem repetir o mesmo valor', () => {
