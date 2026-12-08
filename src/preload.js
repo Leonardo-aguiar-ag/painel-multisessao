@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('panelApi', {
   memory: () => ipcRenderer.invoke('app:memory'),
   metrics: () => ipcRenderer.invoke('app:metrics'),
   media: { systemStatus: () => ipcRenderer.invoke('media:system-status') },
+  theme: { set: (theme) => ipcRenderer.invoke('theme:set', theme) },
   accounts: {
     list: () => ipcRenderer.invoke('accounts:list'),
     reorder: (orderedIds) => ipcRenderer.invoke('accounts:reorder', orderedIds),

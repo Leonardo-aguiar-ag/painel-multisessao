@@ -9,7 +9,7 @@
 /* Controles para manter a sessão ativa enquanto a área visual é recolhida. */
 .workspace-tool-head{display:flex;align-items:center;gap:10px;min-width:144px}.workspace-tool-head>strong{white-space:nowrap}.workspace-tool-head .inline-mode{margin-left:auto}.workspace-tools.collapsed{height:48px;padding:4px 12px;overflow:hidden}.workspace-tools.collapsed>:not(.workspace-tool-head){display:none!important}.workspace-tools.collapsed .workspace-tool-head{width:100%;min-width:0;justify-content:space-between}.workspace-tools.collapsed .inline-mode{display:none}.workspace-tools.collapsed #workspace-collapse{margin-left:auto}.background-session-list{display:flex;flex-wrap:wrap;gap:9px}.theme-toggle{min-width:88px}.position-pad.disabled{opacity:.48}
 
-/* Tema escuro. As preferências são aplicadas ao painel local, sem interferir no conteúdo remoto do WhatsApp. */
+/* Tema escuro. A preferência também é sincronizada com o Electron e as sessões embutidas. */
 body[data-theme="dark"]{--navy:#0c1b22;--navy-2:#142a33;--teal:#43aa9b;--teal-light:#1c3736;--ink:#e2ebee;--muted:#a0b0b6;--line:#304149;--surface:#1b2931;--bg:#11191f;--orange:#d39a5c;--red:#d97171;--shadow:0 10px 30px rgba(0,0,0,.24);color:var(--ink);background:var(--bg)}
 body[data-theme="dark"] .main-area{background:var(--bg)}
 body[data-theme="dark"] .topbar,body[data-theme="dark"] .workspace-tools{background:#18252d;border-color:var(--line)}

@@ -125,6 +125,7 @@ function renderQuickLinks() {
 function applyTheme(theme = state.theme, persist = true) {
   state.theme = theme === 'dark' ? 'dark' : 'light';
   document.body.dataset.theme = state.theme;
+  window.panelApi.theme?.set(state.theme);
   if (persist) { try { localStorage.setItem('panel-theme', state.theme); } catch {} }
   const button = $('#theme-toggle');
   if (button) {
@@ -997,7 +998,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'manual-google-calendar') { const kind = button.dataset.kind || 'reminder'; const source = kind === 'agenda' ? (window.productivityTools?.getAgenda?.() || []).find(x => x.id === button.dataset.id) : state.reminders.find(x => x.id === button.dataset.id); if (!source) { showToast('Item não encontrado.', 'error'); return; } const result = await window.panelApi.tools.openUrl(googleCalendarTemplateUrl(source)); if (result?.ok) showToast('Google Agenda aberto com o evento preenchido. Confirme o salvamento no navegador.'); else showToast('Não foi possível abrir o Google Agenda.', 'error'); return; }
   if (action === 'unlock-app') { const result = await window.panelApi.lock.verify($('#unlock-password')?.value || ''); if (!result.ok) { showToast('Senha incorreta.', 'error'); return; } appLocked = false; closeDialog(); resetLockTimer(); showToast('Painel desbloqueado.'); return; }
   if (action === 'save-app-lock') { const result = await window.panelApi.lock.configure($('#app-lock-password')?.value || ''); if (!result.ok) { showToast(result.reason === 'password_too_short' ? 'Use pelo menos 6 caracteres.' : 'Não foi possível configurar o bloqueio.', 'error'); return; } appLockStatus = await window.panelApi.lock.status(); render(); showToast(appLockStatus.configured ? 'Bloqueio por senha ativado.' : 'Bloqueio por senha desativado.'); return; }
-  if (action === 'use-system-theme') { try { localStorage.removeItem('panel-theme'); } catch {} state.theme = state.systemTheme || 'light'; applyTheme(state.theme, false); showToast('Tema automático do Windows ativado.'); return; }
+  if (action === 'use-system-theme') { try { localStorage.removeItem('panel-theme'); } catch {} state.theme = state.systemTheme || 'light'; applyTheme(state.theme, false); window.panelApi.theme?.set('system'); showToast('Tema automático do Windows ativado.'); return; }
   if (action === 'google-configure') { const result = await window.panelApi.google.configure($('#google-client-id')?.value, $('#google-client-secret')?.value); showToast(result.ok ? 'Credenciais Google protegidas e salvas.' : 'Informe o Client ID e o Client Secret.', result.ok ? '' : 'error'); if (result.ok) { state.googleStatus = await window.panelApi.google.status(); render(); } return; }
   if (action === 'google-connect') { const result = await window.panelApi.google.connect(); if (result.ok) showToast('A janela do Google foi aberta. Conclua a autorização para voltar ao painel.'); else showToast(result.reason === 'missing_credentials' ? 'Salve primeiro as credenciais OAuth do Google.' : 'Não foi possível iniciar o login Google.', 'error'); return; }
   if (action === 'google-calendar') { try { const calendars = await window.panelApi.google.calendars(); const text = calendars.map((c, i) => `${i + 1}. ${c.name}`).join('\n'); const answer = prompt(`Escolha o número do calendário:\n${text}`, '1'); const c = calendars[Number(answer) - 1]; if (c) { await window.panelApi.google.selectCalendar(c.id, c.name); state.googleStatus = await window.panelApi.google.status(); render(); showToast(`Calendário “${c.name}” selecionado.`); } } catch { showToast('Não foi possível carregar os calendários Google.', 'error'); } return; }
@@ -1195,6 +1196,7 @@ async function checkDueReminders() {
   if (state.page === 'reminders') render();
 }
 async function init() {
+  const hasManualTheme = Boolean(readUiPreference('panel-theme', ''));
   state.theme = readUiPreference('panel-theme', '') || 'light';
   state.workspaceCollapsed = readUiPreference('workspace-collapsed', 'false') === 'true';
   state.workspaceToolsCollapsed = readUiPreference('workspace-tools-collapsed', 'false') === 'true';
@@ -1204,7 +1206,7 @@ async function init() {
   try { onboardingDismissed = localStorage.getItem('onboarding-dismissed') === 'true'; } catch {}
   state.quickLinks = loadQuickLinks();
   state.quickLinkGroups = loadQuickLinkGroups();
-  applyTheme(state.theme, Boolean(readUiPreference('panel-theme', ''))); applyShellLayout();
+  applyTheme(state.theme, hasManualTheme); if (!hasManualTheme) window.panelApi.theme?.set('system'); applyShellLayout();
   const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus] = await Promise.all([
     window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),
     window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status()
@@ -1219,8 +1221,8 @@ async function init() {
   state.preferences = { ...state.preferences, ...preferences };
   const versionLabel = document.getElementById('app-version');
   if (versionLabel && appStatus.version) versionLabel.textContent = `Painel local · ${appStatus.version}`;
-  if (!readUiPreference('panel-theme', '')) state.theme = appStatus.systemTheme === 'dark' ? 'dark' : 'light';
-  applyTheme(state.theme, false);
+  if (!hasManualTheme) state.theme = appStatus.systemTheme === 'dark' ? 'dark' : 'light';
+  applyTheme(state.theme, false); if (!hasManualTheme) window.panelApi.theme?.set('system');
   state.viewLayout = appStatus.viewLayout || state.viewLayout; state.viewLayout.zoomByAccount = state.viewLayout.zoomByAccount || {}; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
   state.activity = Array.isArray(vault.value?.activity) ? vault.value.activity : [];
   window.salesTools?.init?.(state, vault.value || {}); window.productivityTools?.init?.(state, vault.value || {});

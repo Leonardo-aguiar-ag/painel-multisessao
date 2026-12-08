@@ -1488,6 +1488,7 @@ ipcMain.handle('lock:verify', (_event, password) => { const result = appLock.ver
 ipcMain.handle('app:preferences:load', () => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() }));
 ipcMain.handle('app:preferences:update', (_event, patch) => updatePreferences(patch && typeof patch === 'object' ? patch : {}));
 ipcMain.handle('media:system-status', () => getSystemMediaAccessStatus());
+ipcMain.handle('theme:set', (_event, value) => { const theme = value === 'dark' || value === 'light' ? value : 'system'; nativeTheme.themeSource = theme; return { ok: true, theme }; });
 ipcMain.handle('app:metrics', () => {
   const metrics = app.getAppMetrics();
   const totalMb = Math.round(metrics.reduce((sum, item) => sum + (Number(item.memory?.workingSetSize) || 0), 0) / 1024);
