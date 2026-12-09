@@ -73,6 +73,7 @@ let activeAccountId = null;
 let activeAccountIds = [];
 let activePopupAccountId = null;
 let workspaceVisible = false;
+let workspaceBoundsTimer = null;
 let viewLayout = { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3, gap: 8, zoomByAccount: {} };
 let chromeLayout = { sidebarCollapsed: false, topbarCollapsed: false, workspaceToolsCollapsed: false, focusMode: false };
 let tray = null;
@@ -669,6 +670,13 @@ function readLayout() {
 }
 function updateViewBounds() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (workspaceVisible && !workspaceBoundsTimer) {
+    workspaceBoundsTimer = setInterval(() => { if (workspaceVisible) updateViewBounds(); }, 500);
+    workspaceBoundsTimer.unref?.();
+  } else if (!workspaceVisible && workspaceBoundsTimer) {
+    clearInterval(workspaceBoundsTimer);
+    workspaceBoundsTimer = null;
+  }
   const [windowWidth, windowHeight] = mainWindow.getContentSize();
   const sidebarWidth = chromeLayout.focusMode ? 0 : chromeLayout.sidebarCollapsed ? COLLAPSED_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
   const workspaceTop = chromeLayout.focusMode ? 0 : workspaceVisible
@@ -923,7 +931,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       if (!allowedNavigation(target, id)) { event.preventDefault(); openExternalUrl(target); }
     });
     view.webContents.on('did-start-loading', () => publishSessionStatus(id, 'loading', 'Carregando WhatsApp Web…'));
-    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); await applySessionStorageSnapshot(view.webContents, snapshot); } void inspectWhatsAppStatus(id, view); });
+    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); updateViewBounds(); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); await applySessionStorageSnapshot(view.webContents, snapshot); } void inspectWhatsAppStatus(id, view); });
     view.webContents.on('page-title-updated', (_event, title) => {
       touchSessionActivity(id);
       const count = parseTitleUnread(title);

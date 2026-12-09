@@ -1,5 +1,11 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.18] — lançada em 09/12/2026
+
+- Corrigida a persistência da área vazia após colar links. Enquanto a
+  Central WhatsApp está aberta, os limites da sessão são reconciliados
+  periodicamente e reaplicados após o carregamento da página.
+
 ## [0.22.17] — lançada em 09/12/2026
 
 - Reforçada a correção da tela vazia ao colar URLs longas com parâmetros ou

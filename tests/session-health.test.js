@@ -153,6 +153,13 @@ test('colagem de URL agenda o redimensionamento e cobre o menu contextual', () =
   assert.ok(!main.includes("viewLayout.mode === 'desktop' || !view"), 'a correção deve recalcular limites mesmo se o modo já estiver como desktop');
 });
 
+test('limites da sessão são reaplicados após o carregamento e enquanto a Central está visível', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('workspaceBoundsTimer'), 'main deve manter um reconciliador de limites');
+  assert.ok(main.includes('setInterval(() => { if (workspaceVisible) updateViewBounds(); }, 500)'), 'main deve reaplicar limites durante a conversa');
+  assert.ok(main.includes("did-finish-load', async () => { sessionRecoveryAttempts.delete(id); updateViewBounds();"), 'main deve reaplicar limites após o carregamento');
+});
+
 test('before-quit aguarda o flush de accounts.json antes de sair (B-07)', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
   const handler = main.match(/app\.on\('before-quit'[\s\S]*?\n\}\);/)?.[0];
