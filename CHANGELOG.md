@@ -1,5 +1,13 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.19] — correção em desenvolvimento
+
+- Corrigida a recuperação visual após colar URLs longas em conversas do WhatsApp.
+- A detecção cobre Ctrl+V e o menu contextual, sem depender da troca para o modo Computador.
+- Após a geração assíncrona da prévia, os limites da sessão ativa são reconciliados e a superfície Chromium recebe invalidação de repaint em três etapas (450 ms, 1.200 ms e 2.400 ms), sem recarregar nem recriar a sessão.
+- Os timers de recuperação visual são cancelados ao encerrar o aplicativo; adicionados testes para URLs longas e integração do repaint.
+
+
 ## [0.22.18] — lançada em 09/12/2026
 
 - Corrigida a persistência da área vazia após colar links. Enquanto a

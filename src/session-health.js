@@ -3,6 +3,16 @@ const MAX_RECOVERY_ATTEMPTS = 5;
 function recoveryDelay(attempt) { return Math.min(1500 * Math.max(1, Number(attempt) || 1), 7500); }
 function canRecover(attempt) { return Number(attempt) <= MAX_RECOVERY_ATTEMPTS; }
 function isTransientNavigationError(errorCode) { return Number(errorCode) === -2; }
+const LONG_URL_REFRESH_THRESHOLD = 120;
+function isLongHttpUrl(value, minimumLength = LONG_URL_REFRESH_THRESHOLD) {
+  const candidate = String(value || '').trim();
+  if (candidate.length < Math.max(1, Number(minimumLength) || LONG_URL_REFRESH_THRESHOLD)) return false;
+  try { const parsed = new URL(candidate); return parsed.protocol === 'http:' || parsed.protocol === 'https:'; }
+  catch { return false; }
+}
+function shouldRefreshAfterLongUrlPaste(input = {}, clipboardText = '') {
+  return isUrlPasteShortcut(input, clipboardText) && isLongHttpUrl(clipboardText);
+}
 function isUrlPasteShortcut(input = {}, clipboardText = '') {
   const key = String(input.key || '').toLowerCase();
   const paste = input.type === 'keyDown' && key === 'v' && (input.control || input.meta) && !input.alt && !input.shift;
@@ -113,4 +123,4 @@ async function restoreSessionsInBatches(accounts, openFn, concurrency = 3) {
   }
   return { ok: failed.length === 0, restored, failed };
 }
-module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };
+module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };

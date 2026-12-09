@@ -12,7 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -68,6 +68,7 @@ let vaultWritePromise = Promise.resolve();
 const sessionRecoveryQueue = [];
 let sessionRecoveryRunning = false;
 const pasteLayoutTimers = new Map();
+const pasteRefreshTimers = new Map();
 let mainProcessLocked = false;
 let activeAccountId = null;
 let activeAccountIds = [];
@@ -735,6 +736,41 @@ function scheduleDesktopLayoutAfterUrlPaste(accountId, view) {
   timer.unref?.();
   pasteLayoutTimers.set(id, timer);
 }
+// A prévia de URLs longas pode terminar após o evento de colagem. Nessa situação,
+// só recalcular os limites não força o Chromium a apresentar um novo frame.
+// Invalide a superfície da sessão em etapas, sem recarregar ou recriar o WhatsApp.
+function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
+  const id = normalizeId(accountId);
+  if (!id || !view || view.webContents.isDestroyed()) return;
+  const previousTimer = pasteRefreshTimers.get(id);
+  if (previousTimer) clearTimeout(previousTimer);
+  const delays = [450, 1200, 2400];
+  const refreshAt = (index) => {
+    const timer = setTimeout(() => {
+      if (pasteRefreshTimers.get(id) !== timer) return;
+      if (!mainWindow || mainWindow.isDestroyed() || view.webContents.isDestroyed()) {
+        pasteRefreshTimers.delete(id);
+        return;
+      }
+      if (workspaceVisible && (activeAccountId === id || activeAccountIds.includes(id))) {
+        try {
+          updateViewBounds();
+          const bounds = view.getBounds();
+          if (bounds.width > 0 && bounds.height > 0) view.setBounds({ ...bounds });
+          view.webContents.invalidate();
+          logger.info('whatsapp_long_url_view_invalidated', { accountId: id, stage: index + 1 });
+        } catch (error) {
+          logger.warn('whatsapp_long_url_view_invalidation_failed', { accountId: id, stage: index + 1, message: String(error?.message || error).slice(0, 200) });
+        }
+      }
+      if (index + 1 < delays.length) refreshAt(index + 1);
+      else pasteRefreshTimers.delete(id);
+    }, delays[index]);
+    timer.unref?.();
+    pasteRefreshTimers.set(id, timer);
+  };
+  refreshAt(0);
+}
 function closeExtensionPopup(accountId) {
   const popupView = popupViews.get(accountId);
   if (!popupView) return;
@@ -939,16 +975,20 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     });
     view.webContents.on('before-input-event', (_event, input) => {
       touchSessionActivity(id);
-      if (shouldSwitchToDesktopOnUrlPaste(input, clipboard.readText(), viewLayout.mode)) {
-        // Aguarde a colagem e a prévia do WhatsApp Web terminarem. O resize
-        // no mesmo ciclo do evento pode deixar a WebContentsView com a área
-        // antiga, exibindo uma faixa vazia ao lado da conversa.
+      const clipboardText = clipboard.readText();
+      if (shouldSwitchToDesktopOnUrlPaste(input, clipboardText, viewLayout.mode)) {
+        // Ajuste de layout só depois da colagem e da prévia.
         scheduleDesktopLayoutAfterUrlPaste(id, view);
+      }
+      if (shouldRefreshAfterLongUrlPaste(input, clipboardText)) {
+        scheduleWhatsAppViewRefreshAfterLongUrlPaste(id, view);
       }
     });
     view.webContents.on('context-menu', (_event, params) => {
-      if (params.isEditable && /^https?:\/\/\S+$/i.test(clipboard.readText().trim())) {
-        scheduleDesktopLayoutAfterUrlPaste(id, view);
+      const clipboardText = clipboard.readText();
+      if (params.isEditable && isLongHttpUrl(clipboardText)) {
+        if (viewLayout.mode !== 'desktop') scheduleDesktopLayoutAfterUrlPaste(id, view);
+        scheduleWhatsAppViewRefreshAfterLongUrlPaste(id, view);
       }
     });
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
@@ -2229,6 +2269,10 @@ function cleanupBeforeQuit() {
   if(reminderFloaterWindow&&!reminderFloaterWindow.isDestroyed()){disposingReminderFloater=true;reminderFloaterWindow.destroy();reminderFloaterWindow=null;}
   if (powerSaveBlockerId !== null) { try { powerSaveBlocker.stop(powerSaveBlockerId); } catch {} powerSaveBlockerId = null; }
   for (const record of sessionRecoveryAttempts.values()) if (record?.timer) clearTimeout(record.timer);
+  for (const timer of pasteLayoutTimers.values()) clearTimeout(timer);
+  pasteLayoutTimers.clear();
+  for (const timer of pasteRefreshTimers.values()) clearTimeout(timer);
+  pasteRefreshTimers.clear();
   if (memoryGuardTimer) { clearInterval(memoryGuardTimer); memoryGuardTimer = null; }
   if (idleGuardTimer) { clearInterval(idleGuardTimer); idleGuardTimer = null; }
   for (const timer of sessionStatusPollers.values()) clearInterval(timer);
