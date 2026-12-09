@@ -711,14 +711,16 @@ function updateViewBounds() {
 }
 function scheduleDesktopLayoutAfterUrlPaste(accountId, view) {
   const id = normalizeId(accountId);
-  if (!id || viewLayout.mode === 'desktop' || !view || view.webContents.isDestroyed()) return;
+  if (!id || !view || view.webContents.isDestroyed()) return;
   const previousTimer = pasteLayoutTimers.get(id);
   if (previousTimer) clearTimeout(previousTimer);
   const timer = setTimeout(() => {
     pasteLayoutTimers.delete(id);
-    if (!mainWindow || mainWindow.isDestroyed() || view.webContents.isDestroyed() || viewLayout.mode === 'desktop') return;
-    viewLayout.mode = 'desktop';
-    persistLayout();
+    if (!mainWindow || mainWindow.isDestroyed() || view.webContents.isDestroyed()) return;
+    if (viewLayout.mode !== 'desktop') {
+      viewLayout.mode = 'desktop';
+      persistLayout();
+    }
     updateViewBounds();
     mainWindow.webContents.send('layout-updated', { layout: { ...viewLayout }, reason: 'url-paste' });
   }, 350);

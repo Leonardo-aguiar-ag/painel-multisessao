@@ -1,5 +1,11 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.17] — lançada em 09/12/2026
+
+- Reforçada a correção da tela vazia ao colar URLs longas com parâmetros ou
+  fragmentos. O painel agora recalcula os limites da sessão mesmo quando o
+  modo Computador já está selecionado.
+
 ## [0.22.16] — lançada em 09/12/2026
 
 - Corrigida a área vazia ao colar links em uma conversa: a troca para o

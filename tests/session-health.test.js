@@ -150,6 +150,7 @@ test('colagem de URL agenda o redimensionamento e cobre o menu contextual', () =
   assert.ok(main.includes("view.webContents.on('context-menu'"), 'main deve tratar colagem pelo menu contextual');
   assert.ok(main.includes('}, 350);'), 'a troca deve aguardar a prévia do link');
   assert.ok(main.includes("'layout-updated'"), 'main deve sincronizar o layout automático com o renderer');
+  assert.ok(!main.includes("viewLayout.mode === 'desktop' || !view"), 'a correção deve recalcular limites mesmo se o modo já estiver como desktop');
 });
 
 test('before-quit aguarda o flush de accounts.json antes de sair (B-07)', () => {
