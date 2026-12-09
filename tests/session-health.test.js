@@ -202,3 +202,13 @@ test('main invalida a superfície da WebContentsView após colar URL longa em et
   assert.ok(main.includes('shouldRefreshAfterLongUrlPaste(input, clipboardText)'));
   assert.ok(main.includes('isLongHttpUrl(clipboardText)'));
 });
+
+test('main protege os listeners de colagem contra retorno inesperado da API clipboard', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('function readClipboardTextSafely()'));
+  assert.ok(main.includes("typeof clipboard.readText !== 'function'"));
+  assert.ok(main.includes("typeof value === 'string' ? value : ''"));
+  const eventArea = main.slice(main.indexOf("view.webContents.on('before-input-event'"), main.indexOf("view.webContents.on('did-fail-load'"));
+  assert.ok(eventArea.includes('readClipboardTextSafely()'));
+  assert.equal(eventArea.includes('clipboard.readText()'), false);
+});

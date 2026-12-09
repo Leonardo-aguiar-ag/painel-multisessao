@@ -618,6 +618,17 @@ async function writeVaultFromExplicitRestore(value) {
   }
   return writeVault(value);
 }
+// Electron normalmente retorna string em clipboard.readText(), mas validamos o tipo
+// para que uma resposta inesperada da API nunca derrube o processo principal.
+function readClipboardTextSafely() {
+  try {
+    if (!clipboard || typeof clipboard.readText !== 'function') return '';
+    const value = clipboard.readText();
+    return typeof value === 'string' ? value : '';
+  } catch {
+    return '';
+  }
+}
 function normalizeId(value) { return typeof value === 'string' ? value.slice(0, 80) : ''; }
 function waPartition(accountId) { return `persist:wa-account-${accountId}`; }
 function getAccountSession(accountId) {
@@ -975,7 +986,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     });
     view.webContents.on('before-input-event', (_event, input) => {
       touchSessionActivity(id);
-      const clipboardText = clipboard.readText();
+      const clipboardText = readClipboardTextSafely();
       if (shouldSwitchToDesktopOnUrlPaste(input, clipboardText, viewLayout.mode)) {
         // Ajuste de layout só depois da colagem e da prévia.
         scheduleDesktopLayoutAfterUrlPaste(id, view);
@@ -985,7 +996,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       }
     });
     view.webContents.on('context-menu', (_event, params) => {
-      const clipboardText = clipboard.readText();
+      const clipboardText = readClipboardTextSafely();
       if (params.isEditable && isLongHttpUrl(clipboardText)) {
         if (viewLayout.mode !== 'desktop') scheduleDesktopLayoutAfterUrlPaste(id, view);
         scheduleWhatsAppViewRefreshAfterLongUrlPaste(id, view);
