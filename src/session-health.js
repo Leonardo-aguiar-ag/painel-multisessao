@@ -14,8 +14,25 @@ function safeReadClipboardText(readText) {
 // NativeImage.toBitmap()). `region` restringe a amostragem a um retângulo
 // em pixels; sem região, amostra o frame inteiro. Devolve null quando o
 // frame ou a região são inválidos/pequenos demais para amostrar.
+// `uniformRatio` é a fração de pixels amostrados com brilho a até ±8 da
+// média da região: um painel que só pintou o fundo é quase 100% uniforme,
+// enquanto uma conversa normal (cabeçalho + bolhas + caixa de texto) espalha
+// o brilho e fica bem abaixo disso.
 const BLANK_FRAME_DARK_BRIGHTNESS = 18;
 const BLANK_FRAME_DARK_RATIO = 0.985;
+const BLANK_PANE_UNIFORM_BAND = 8;
+// Faixa do painel "preto" fotografado no print de 09/12/2026 (0.22.23): o
+// painel da conversa é uniformemente #1d1f1e, brilho médio ~30 — acima do
+// limiar 18 do detector de preto puro, mas acima também do fundo pintado
+// normal do tema escuro (#0b141a, brilho ~19). A faixa (22, 40] separa os
+// dois: o fundo normal não entra, o painel quebrado entra.
+const BLANK_PANE_UNIFORM_BRIGHTNESS_MIN = 22;
+const BLANK_PANE_UNIFORM_BRIGHTNESS_MAX = 40;
+// 0,90 separa o painel quebrado real (0,94 medido no print, com uma coluna
+// de scrollbar na borda direita) de uma conversa vazia normal (0,84: o
+// cabeçalho e a caixa de texto quebram a uniformidade). O teste de
+// cabeçalho/rodapé abaixo é o segundo filtro para esse caso.
+const BLANK_PANE_UNIFORM_RATIO = 0.90;
 function sampleFrameDarkness(frame = {}, region = null) {
   const width = Number(frame.width), height = Number(frame.height), pixels = frame.pixels;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16 || !pixels || pixels.length < 4) return null;
@@ -27,6 +44,7 @@ function sampleFrameDarkness(frame = {}, region = null) {
   if (regionWidth < 16 || regionHeight < 16) return null;
   const stride = Math.max(4, Math.floor(Math.sqrt((regionWidth * regionHeight) / 4096)) * 4);
   let sampled = 0, dark = 0, brightnessTotal = 0;
+  const brightnessValues = [];
   for (let y = startY; y < endY; y += stride) {
     for (let x = startX; x < endX; x += stride) {
       const offset = (y * width + x) * 4;
@@ -35,11 +53,15 @@ function sampleFrameDarkness(frame = {}, region = null) {
       const brightness = (red + green + blue) / 3;
       sampled++;
       brightnessTotal += brightness;
+      brightnessValues.push(brightness);
       if (brightness <= BLANK_FRAME_DARK_BRIGHTNESS) dark++;
     }
   }
   if (!sampled) return null;
-  return { darkRatio: dark / sampled, meanBrightness: brightnessTotal / sampled };
+  const meanBrightness = brightnessTotal / sampled;
+  let withinBand = 0;
+  for (const value of brightnessValues) if (Math.abs(value - meanBrightness) <= BLANK_PANE_UNIFORM_BAND) withinBand++;
+  return { darkRatio: dark / sampled, meanBrightness, uniformRatio: withinBand / sampled };
 }
 function isLikelyBlankFrame(frame = {}) {
   const stats = sampleFrameDarkness(frame);
@@ -55,15 +77,57 @@ function isLikelyBlankFrame(frame = {}) {
 // motivo (ex.: ainda carregando) — esse caso fica com o teste de frame
 // inteiro. O fundo pintado do tema escuro (#0b141a, brilho ~19) fica acima
 // do limiar 18 e não dispara falso positivo.
-function isConversationPaneBlank(frame = {}) {
+// O print da 0.22.23 mostrou uma segunda forma do mesmo estado: o painel
+// não é preto puro (0,0,0) e sim uniformemente #1d1f1e (brilho ~30), sem
+// cabeçalho, mensagens ou caixa de digitação. O detector de preto puro não
+// enxerga esse tom, então a região também é considerada vazia quando é
+// quase toda uniforme e o brilho médio cai na faixa (22, 40] — acima do
+// fundo normal #0b141a (~19) e abaixo de qualquer conversa com conteúdo,
+// que espalha o brilho (cabeçalho, bolhas, caixa de texto) e derruba a
+// uniformidade. Uma conversa vazia normal (só cabeçalho + fundo + caixa de
+// texto) chega a ~0,84 de uniformidade; o filtro de cabeçalho/rodapé
+// abaixo é o que a separa do painel quebrado, que não tem nem essas faixas.
+function conversationPaneHasChrome(frame = {}, regionMean = 0) {
   const width = Number(frame.width), height = Number(frame.height);
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16) return false;
+  const x = Math.floor(width * 0.4);
+  const regionWidth = width - x;
+  const stripHeight = Math.max(16, Math.floor(height * 0.08));
+  const topStats = sampleFrameDarkness(frame, { x, y: 0, width: regionWidth, height: stripHeight });
+  const bottomStats = sampleFrameDarkness(frame, { x, y: height - stripHeight, width: regionWidth, height: stripHeight });
+  if (!topStats || !bottomStats) return false;
+  return Math.abs(topStats.meanBrightness - regionMean) > BLANK_PANE_UNIFORM_BAND
+    || Math.abs(bottomStats.meanBrightness - regionMean) > BLANK_PANE_UNIFORM_BAND;
+}
+function analyzeConversationPane(frame = {}) {
+  const width = Number(frame.width), height = Number(frame.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16) return null;
   const listStats = sampleFrameDarkness(frame, { x: 0, y: 0, width: Math.floor(width * 0.35), height });
   const conversationStats = sampleFrameDarkness(frame, { x: Math.floor(width * 0.4), y: 0, width: width - Math.floor(width * 0.4), height });
-  if (!listStats || !conversationStats) return false;
-  const listAlive = listStats.darkRatio < 0.5;
+  if (!listStats || !conversationStats) return null;
+  // "Lista viva" = a lista tem conteúdo de verdade: pixels claros ou
+  // variação de brilho (texto, avatares, linhas). Uma lista uniformemente
+  // cinza-escura não está viva — é o mesmo fundo sem pintar — então não
+  // basta `darkRatio < 0,5`, que um cinza uniforme também satisfaz.
+  const listAlive = listStats.darkRatio < 0.5 && (listStats.meanBrightness > BLANK_PANE_UNIFORM_BRIGHTNESS_MAX || listStats.uniformRatio < BLANK_PANE_UNIFORM_RATIO);
   const conversationBlank = conversationStats.darkRatio >= BLANK_FRAME_DARK_RATIO && conversationStats.meanBrightness <= BLANK_FRAME_DARK_BRIGHTNESS;
-  return listAlive && conversationBlank;
+  const conversationUniformBlank = conversationStats.meanBrightness > BLANK_PANE_UNIFORM_BRIGHTNESS_MIN
+    && conversationStats.meanBrightness <= BLANK_PANE_UNIFORM_BRIGHTNESS_MAX
+    && conversationStats.uniformRatio >= BLANK_PANE_UNIFORM_RATIO
+    && !conversationPaneHasChrome(frame, conversationStats.meanBrightness);
+  const blank = conversationBlank || conversationUniformBlank;
+  return { listAlive, blank, kind: !blank ? null : (conversationBlank ? 'black' : 'uniform-dark'), listStats, conversationStats };
+}
+function isConversationPaneBlank(frame = {}) {
+  const analysis = analyzeConversationPane(frame);
+  return Boolean(analysis && analysis.listAlive && analysis.blank);
+}
+// Qual forma de vazio a região da conversa tem: 'black' (preto puro),
+// 'uniform-dark' (fundo cinza-escuro uniforme, print da 0.22.23) ou null.
+// Serve para registrar no log qual detector disparou.
+function describeConversationBlank(frame = {}) {
+  const analysis = analyzeConversationPane(frame);
+  return analysis && analysis.listAlive && analysis.blank ? analysis.kind : null;
 }
 // Comparação exata de limites de vista: a reconciliação periódica só deve
 // reaplicar limites que realmente mudaram, para não cutucar a superfície
@@ -72,6 +136,9 @@ function boundsEqual(a = {}, b = {}) {
   return Number(a.x) === Number(b.x) && Number(a.y) === Number(b.y) && Number(a.width) === Number(b.width) && Number(a.height) === Number(b.height);
 }
 const LONG_URL_REFRESH_THRESHOLD = 100;
+function isHttpUrl(value) {
+  return /^https?:\/\/\S+$/i.test(String(value || '').trim());
+}
 function isLongHttpUrl(value, minimumLength = LONG_URL_REFRESH_THRESHOLD) {
   const candidate = String(value || '').trim();
   if (candidate.length < Math.max(1, Number(minimumLength) || LONG_URL_REFRESH_THRESHOLD)) return false;
@@ -84,7 +151,43 @@ function shouldRefreshAfterLongUrlPaste(input = {}, clipboardText = '') {
 function isUrlPasteShortcut(input = {}, clipboardText = '') {
   const key = String(input.key || '').toLowerCase();
   const paste = input.type === 'keyDown' && key === 'v' && (input.control || input.meta) && !input.alt && !input.shift;
-  return paste && /^https?:\/\/\S+$/i.test(String(clipboardText).trim());
+  return paste && isHttpUrl(clipboardText);
+}
+// Verificação de painel preto após colar QUALQUER URL http(s) — sem o
+// limiar de 100 caracteres. O comprimento era um proxy para "link que gera
+// prévia", mas a URL da Affix (95 caracteres, com path e UUID) também gera
+// prévia e dispara o bug do compositor; com o limiar, a pipeline de
+// recuperação da 0.22.23 nunca chegava a engajar para ela. O fluxo completo
+// de 3 etapas continua reservado às URLs longas (shouldRefresh...).
+function shouldCheckBlankPaneAfterUrlPaste(input = {}, clipboardText = '') {
+  return isUrlPasteShortcut(input, clipboardText);
+}
+// Trava contra loop de reload do painel preto: no máximo 3 reloads em 10
+// minutos por conta. O `sessionRecoveryAttempts` do main.js é zerado a cada
+// `did-finish-load`, então não serve de limite aqui — um reload que volta
+// preto entraria em loop. As funções são puras (recebem o histórico de
+// timestamps e o instante) para serem testáveis sem o processo Electron.
+const BLANK_PANE_MAX_RELOADS = 3;
+const BLANK_PANE_RELOAD_WINDOW_MS = 10 * 60 * 1000;
+function shouldReloadBlankPane(reloadTimestamps = [], now = Date.now()) {
+  const windowStart = Number(now) - BLANK_PANE_RELOAD_WINDOW_MS;
+  const recent = (Array.isArray(reloadTimestamps) ? reloadTimestamps : []).filter((ts) => Number(ts) > windowStart);
+  return recent.length < BLANK_PANE_MAX_RELOADS;
+}
+function recordBlankPaneReload(reloadTimestamps = [], now = Date.now()) {
+  const windowStart = Number(now) - BLANK_PANE_RELOAD_WINDOW_MS;
+  const recent = (Array.isArray(reloadTimestamps) ? reloadTimestamps : []).filter((ts) => Number(ts) > windowStart);
+  return [...recent, Number(now)];
+}
+// Máquina de estados da recuperação do painel preto, usada pelo main.js:
+// painel ok -> 'ok'; preto -> 'repaint' (tentar repintura leve primeiro);
+// repintura resolveu -> 'repainted'; continua preto -> 'reload' se a trava
+// permitir, senão 'exhausted'.
+function decideBlankPaneAction({ blank = false, blankAfterRepaint = null, reloadAllowed = false } = {}) {
+  if (!blank) return 'ok';
+  if (blankAfterRepaint === false) return 'repainted';
+  if (blankAfterRepaint === true) return reloadAllowed ? 'reload' : 'exhausted';
+  return 'repaint';
 }
 // Decide se colar uma URL deve trocar a vista para o modo computador.
 // A troca em si é agendada fora do evento de colar (ver main.js): o resize
@@ -191,4 +294,4 @@ async function restoreSessionsInBatches(accounts, openFn, concurrency = 3) {
   }
   return { ok: failed.length === 0, restored, failed };
 }
-module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, boundsEqual, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };
+module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, BLANK_PANE_UNIFORM_BRIGHTNESS_MIN, BLANK_PANE_UNIFORM_BRIGHTNESS_MAX, BLANK_PANE_UNIFORM_RATIO, boundsEqual, LONG_URL_REFRESH_THRESHOLD, isHttpUrl, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, BLANK_PANE_MAX_RELOADS, BLANK_PANE_RELOAD_WINDOW_MS, shouldReloadBlankPane, recordBlankPaneReload, decideBlankPaneAction, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };

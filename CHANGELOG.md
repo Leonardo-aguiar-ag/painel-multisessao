@@ -1,5 +1,47 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.24] — painel preto ao abrir e após colar qualquer URL
+
+- Causa primária de a 0.22.23 não resolver: a URL da Affix tem 95
+  caracteres e `LONG_URL_REFRESH_THRESHOLD` é 100 — `isLongHttpUrl`
+  devolvia `false`, `shouldRefreshAfterLongUrlPaste` devolvia `false` e
+  `scheduleWhatsAppViewRefreshAfterLongUrlPaste` nunca rodava. A pipeline
+  inteira de recuperação nunca chegou a engajar para essa URL. Agora
+  qualquer paste de URL http(s) agenda a verificação do painel preto
+  (`shouldCheckBlankPaneAfterUrlPaste`, sem limiar de comprimento); o fluxo
+  completo de 3 etapas (450/1200/2400 ms) continua reservado às URLs longas.
+- Segunda causa, medida no print novo: o painel "preto" não é preto puro
+  (0,0,0) e sim uniformemente #1d1f1e (brilho médio ~30), sem cabeçalho,
+  mensagens ou caixa de digitação — o detector ≤18 não enxergaria esse tom
+  mesmo com o gatilho corrigido. A detecção por região agora cobre também
+  o painel uniformemente cinza-escuro (brilho médio na faixa (22, 40] e
+  uniformidade ≥0,90, com filtro de cabeçalho/rodapé para não confundir com
+  uma conversa vazia normal). O fundo pintado normal #0b141a (brilho ~19)
+  continua fora da faixa e não dispara falso positivo. Validado contra o
+  recorte real do print: detectado como `uniform-dark`, lista viva.
+- Repintura leve antes do reload: ao detectar o painel preto, o app tenta
+  primeiro reaplicar limites, `invalidate()` e reanexar a vista — o mesmo
+  efeito de trocar de conversa e voltar, que o Leonardo confirmou que
+  restaura o painel —, recaptura após ~600 ms e só recarrega a página se
+  continuar preto.
+- Verificação fora do paste: na carga (`did-finish-load` + ~2 s), ao exibir
+  a sessão (~1,2 s) e watchdog lento de 30 s só para a vista ativa. O
+  polling de 7 s continua só com seletores, sem `capturePage`.
+- Trava contra loop de reload: no máximo 3 reloads por painel preto em 10
+  minutos por conta (`shouldReloadBlankPane`, função pura e testável); ao
+  exceder, registra `whatsapp_black_pane_reload_exhausted` e para de tentar.
+  O `sessionRecoveryAttempts` não serve de limite porque é zerado a cada
+  `did-finish-load`.
+- Log em arquivo: as mesmas linhas JSON do console agora vão também para
+  `%APPDATA%\Painel Multi-sessão\logs\painel.log`, com rotação de ~1 MB
+  (1 backup, `painel.log.1`). O caminho aparece em `app:status`
+  (`logFilePath`).
+- O evento de reload passa a incluir o gatilho:
+  `whatsapp_long_url_black_frame_reload` com `{ region, trigger }`, onde
+  `trigger` é `'paste' | 'load' | 'visible' | 'poll'`.
+- A suíte automatizada passou com 132 testes (11 novos, incluindo a
+  reprodução do estado do print novo e o paste da URL exata da Affix).
+
 ## [0.22.23] — conversa preta com lista visível após colar link
 
 - Causa raiz: o detector de frame preto da 0.22.22 só enxergava a tela

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, boundsEqual, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
+const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, shouldReloadBlankPane, recordBlankPaneReload, decideBlankPaneAction, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
 test('leitura segura do clipboard preserva strings exatamente e neutraliza falhas', () => {
   const value = 'https://example.test/path?a=1&b=2#';
   assert.equal(safeReadClipboardText(() => value), value);
@@ -283,4 +283,104 @@ test('main.js usa detecção por região na recuperação após colar URL longa 
   assert.ok(main.includes('isConversationPaneBlank'), 'main deve detectar a conversa preta por região');
   assert.ok(main.includes("region: conversationBlank ? 'conversation' : 'full'"), 'main deve registrar qual região estava preta');
   assert.ok(main.includes('boundsEqual'), 'main deve comparar limites antes de reaplicar');
+});
+
+// URL exata da Affix (print de 09/12/2026, 0.22.23): 95 caracteres — abaixo
+// do limiar de 100 de LONG_URL_REFRESH_THRESHOLD. Por isso a pipeline de
+// recuperação da 0.22.23 nunca engajava para ela: isLongHttpUrl devolvia
+// false e scheduleWhatsAppViewRefreshAfterLongUrlPaste nunca rodava.
+const AFFIX_URL = 'https://hannah-affix-contratar.kuint.com.br/adesao/01a25668-6090-761b-8b19-d44906b60653/sucesso';
+test('URL da Affix tem 95 caracteres e não é "longa" pelo limiar antigo, mas dispara a verificação de painel preto', () => {
+  const paste = { type: 'keyDown', key: 'V', control: true };
+  assert.equal(AFFIX_URL.length, 95);
+  assert.equal(isLongHttpUrl(AFFIX_URL), false);
+  assert.equal(shouldRefreshAfterLongUrlPaste(paste, AFFIX_URL), false);
+  assert.equal(shouldCheckBlankPaneAfterUrlPaste(paste, AFFIX_URL), true);
+  assert.equal(shouldCheckBlankPaneAfterUrlPaste(paste, 'texto comum'), false);
+  assert.equal(shouldCheckBlankPaneAfterUrlPaste({ ...paste, shift: true }, AFFIX_URL), false);
+  assert.equal(shouldCheckBlankPaneAfterUrlPaste(paste, 'https://exemplo.com/curto'), true);
+});
+
+// Print novo da 0.22.23 (medido do JPEG): a conversa é uniformemente
+// #1d1f1e (brilho ~30), sem cabeçalho, mensagens ou caixa de digitação; a
+// lista está viva. O detector de preto puro (≤18) não enxerga esse tom —
+// 99,65% dos pixels da conversa têm brilho ≤32 — então a detecção por
+// uniformidade na faixa (22, 40] é o que cobre esse estado.
+test('painel da conversa uniformemente #1d1f1e (print novo) é detectado, sem confundir com o fundo normal #0b141a', () => {
+  const frame = buildTestFrame(400, 240, (x) => (x < 140 ? [120, 150, 180, 255] : [29, 31, 30, 255]));
+  assert.equal(isLikelyBlankFrame(frame), false);
+  assert.equal(isConversationPaneBlank(frame), true);
+  assert.equal(describeConversationBlank(frame), 'uniform-dark');
+  const normalBackground = buildTestFrame(400, 240, (x) => (x < 140 ? [120, 150, 180, 255] : [26, 20, 11, 255]));
+  assert.equal(isConversationPaneBlank(normalBackground), false);
+  assert.equal(describeConversationBlank(normalBackground), null);
+});
+test('conversa vazia normal (cabeçalho + fundo + caixa de texto) e conversa com mensagens não são detectadas como painel preto', () => {
+  const emptyChat = buildTestFrame(800, 600, (x, y) => {
+    if (x < 280) return [120, 150, 180, 255];
+    if (y < 55) return [51, 44, 32, 255];
+    if (y > 545) return [66, 57, 42, 255];
+    return [26, 20, 11, 255];
+  });
+  assert.equal(isConversationPaneBlank(emptyChat), false);
+  assert.equal(describeConversationBlank(emptyChat), null);
+  const normalChat = buildTestFrame(800, 600, (x, y) => {
+    if (x < 280) return [120, 150, 180, 255];
+    if (y < 55) return [51, 44, 32, 255];
+    if (y > 545) return [66, 57, 42, 255];
+    if (x > 360 && x < 560 && y > 150 && y < 210) return [200, 200, 200, 255];
+    if (x > 420 && x < 640 && y > 300 && y < 360) return [180, 220, 190, 255];
+    return [26, 20, 11, 255];
+  });
+  assert.equal(isConversationPaneBlank(normalChat), false);
+  assert.equal(describeConversationBlank(normalChat), null);
+});
+test('conversa preta pura continua detectada como black e a lista viva é exigida', () => {
+  const frame = buildTestFrame(400, 240, (x) => (x < 140 ? [120, 150, 180, 255] : [0, 0, 0, 255]));
+  assert.equal(isConversationPaneBlank(frame), true);
+  assert.equal(describeConversationBlank(frame), 'black');
+  const allDark = buildTestFrame(400, 240, () => [29, 31, 30, 255]);
+  assert.equal(isConversationPaneBlank(allDark), false);
+});
+test('trava de reload do painel preto: no máximo 3 reloads em 10 minutos por conta', () => {
+  const now = Date.now();
+  const tenMinutes = 10 * 60 * 1000;
+  assert.equal(shouldReloadBlankPane([], now), true);
+  assert.equal(shouldReloadBlankPane([now, now], now), true);
+  assert.equal(shouldReloadBlankPane([now, now, now], now), false);
+  assert.equal(shouldReloadBlankPane([now, now, now, now], now), false);
+  assert.equal(shouldReloadBlankPane([now - tenMinutes - 1000, now - tenMinutes - 1000, now - tenMinutes - 1000], now), true);
+  assert.equal(shouldReloadBlankPane([now - tenMinutes + 1000, now - tenMinutes + 1000, now - tenMinutes + 1000], now), false);
+  const recorded = recordBlankPaneReload([now - tenMinutes - 1000], now);
+  assert.deepEqual(recorded, [now]);
+  assert.equal(shouldReloadBlankPane(recordBlankPaneReload(recorded, now + 1000), now + 1000), true);
+  assert.equal(shouldReloadBlankPane(recordBlankPaneReload(recordBlankPaneReload(recorded, now + 1000), now + 2000), now + 2000), false);
+});
+test('decisão da recuperação do painel preto: repintura primeiro, reload só se continuar preto e dentro da trava', () => {
+  assert.equal(decideBlankPaneAction({ blank: false }), 'ok');
+  assert.equal(decideBlankPaneAction({ blank: true }), 'repaint');
+  assert.equal(decideBlankPaneAction({ blank: true, blankAfterRepaint: false }), 'repainted');
+  assert.equal(decideBlankPaneAction({ blank: true, blankAfterRepaint: true, reloadAllowed: true }), 'reload');
+  assert.equal(decideBlankPaneAction({ blank: true, blankAfterRepaint: true, reloadAllowed: false }), 'exhausted');
+});
+test('main.js verifica o painel preto na carga, ao exibir e por watchdog, com repintura antes do reload', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('scheduleBlackPaneCheck'), 'main deve agendar a verificação do painel preto');
+  assert.ok(main.includes("scheduleBlackPaneCheck(id, view, 'load'"), 'main deve verificar na carga');
+  assert.ok(main.includes("scheduleBlackPaneCheck(id, view, 'visible'"), 'main deve verificar ao exibir a sessão');
+  assert.ok(main.includes("verifyWhatsAppPane(id, view, 'poll')"), 'main deve ter watchdog lento da vista ativa');
+  assert.ok(main.includes('BLACK_PANE_WATCHDOG_INTERVAL_MS = 30000'), 'watchdog deve ser lento (30 s), não o polling de 7 s');
+  assert.ok(main.includes('startBlackPaneWatchdog(id, view)'), 'main deve iniciar o watchdog ao criar a vista');
+  assert.ok(main.includes('shouldCheckBlankPaneAfterUrlPaste(input, clipboardText)'), 'main deve verificar o painel após colar qualquer URL');
+  assert.ok(main.includes('isHttpUrl(clipboardText)'), 'main deve cobrir colagem de URL curta pelo menu contextual');
+  assert.ok(main.includes('whatsapp_black_pane_repaint_attempt'), 'main deve tentar repintura leve antes do reload');
+  assert.ok(main.includes('whatsapp_black_pane_repaint_recovered'), 'main deve registrar quando a repintura resolve');
+  assert.ok(main.includes('whatsapp_black_pane_reload_exhausted'), 'main deve registrar quando a trava de reload é atingida');
+  assert.ok(main.includes("region: recaptured.region, trigger"), 'o log de reload deve incluir região e gatilho');
+  assert.ok(main.includes("verifyWhatsAppPane(accountId, view, 'paste')"), 'o fluxo de paste deve registrar o gatilho paste');
+  assert.ok(main.includes('shouldReloadBlankPane'), 'main deve respeitar a trava de reload');
+  assert.ok(main.includes('decideBlankPaneAction'), 'main deve usar a máquina de estados da recuperação');
+  assert.ok(main.includes('clearBlackPaneTimers(id)'), 'main deve limpar os timers do painel preto ao suspender/remover');
+  assert.ok(main.includes("logs', 'painel.log'"), 'main deve gravar o log em arquivo sob userData');
+  assert.ok(main.includes('logFilePath: getLogFilePath()'), 'main deve expor o caminho do log no app:status');
 });
