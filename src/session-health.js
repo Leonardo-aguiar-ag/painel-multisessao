@@ -10,24 +10,66 @@ function safeReadClipboardText(readText) {
     return typeof value === 'string' ? value : '';
   } catch { return ''; }
 }
-function isLikelyBlankFrame(frame = {}) {
+// Amostragem de escuridão de um frame capturado (BGRA, como devolve
+// NativeImage.toBitmap()). `region` restringe a amostragem a um retângulo
+// em pixels; sem região, amostra o frame inteiro. Devolve null quando o
+// frame ou a região são inválidos/pequenos demais para amostrar.
+const BLANK_FRAME_DARK_BRIGHTNESS = 18;
+const BLANK_FRAME_DARK_RATIO = 0.985;
+function sampleFrameDarkness(frame = {}, region = null) {
   const width = Number(frame.width), height = Number(frame.height), pixels = frame.pixels;
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16 || !pixels || pixels.length < 4) return false;
-  const stride = Math.max(4, Math.floor(Math.sqrt((width * height) / 4096)) * 4);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16 || !pixels || pixels.length < 4) return null;
+  const startX = region ? Math.max(0, Math.floor(Number(region.x) || 0)) : 0;
+  const startY = region ? Math.max(0, Math.floor(Number(region.y) || 0)) : 0;
+  const endX = region ? Math.min(width, startX + Math.max(0, Math.floor(Number(region.width) || 0))) : width;
+  const endY = region ? Math.min(height, startY + Math.max(0, Math.floor(Number(region.height) || 0))) : height;
+  const regionWidth = endX - startX, regionHeight = endY - startY;
+  if (regionWidth < 16 || regionHeight < 16) return null;
+  const stride = Math.max(4, Math.floor(Math.sqrt((regionWidth * regionHeight) / 4096)) * 4);
   let sampled = 0, dark = 0, brightnessTotal = 0;
-  for (let y = 0; y < height; y += stride) {
-    for (let x = 0; x < width; x += stride) {
+  for (let y = startY; y < endY; y += stride) {
+    for (let x = startX; x < endX; x += stride) {
       const offset = (y * width + x) * 4;
       const blue = pixels[offset], green = pixels[offset + 1], red = pixels[offset + 2], alpha = pixels[offset + 3];
       if (alpha === 0) continue;
       const brightness = (red + green + blue) / 3;
       sampled++;
       brightnessTotal += brightness;
-      if (brightness <= 18) dark++;
+      if (brightness <= BLANK_FRAME_DARK_BRIGHTNESS) dark++;
     }
   }
-  if (!sampled) return false;
-  return dark / sampled >= 0.985 && brightnessTotal / sampled <= 18;
+  if (!sampled) return null;
+  return { darkRatio: dark / sampled, meanBrightness: brightnessTotal / sampled };
+}
+function isLikelyBlankFrame(frame = {}) {
+  const stats = sampleFrameDarkness(frame);
+  if (!stats) return false;
+  return stats.darkRatio >= BLANK_FRAME_DARK_RATIO && stats.meanBrightness <= BLANK_FRAME_DARK_BRIGHTNESS;
+}
+// Painel da conversa preto com a lista visível (o estado do print de
+// 09/12/2026, 0.22.22): a lista (esquerda) prova que a página está viva,
+// e a conversa (direita) está só com o fundo preto. O teste de frame
+// inteiro não enxerga esse estado porque a lista derruba a proporção de
+// pixels escuros; este teste cobre exatamente essa metade. A guarda
+// "lista viva" evita recarregar uma página que está toda escura por outro
+// motivo (ex.: ainda carregando) — esse caso fica com o teste de frame
+// inteiro. O fundo pintado do tema escuro (#0b141a, brilho ~19) fica acima
+// do limiar 18 e não dispara falso positivo.
+function isConversationPaneBlank(frame = {}) {
+  const width = Number(frame.width), height = Number(frame.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16) return false;
+  const listStats = sampleFrameDarkness(frame, { x: 0, y: 0, width: Math.floor(width * 0.35), height });
+  const conversationStats = sampleFrameDarkness(frame, { x: Math.floor(width * 0.4), y: 0, width: width - Math.floor(width * 0.4), height });
+  if (!listStats || !conversationStats) return false;
+  const listAlive = listStats.darkRatio < 0.5;
+  const conversationBlank = conversationStats.darkRatio >= BLANK_FRAME_DARK_RATIO && conversationStats.meanBrightness <= BLANK_FRAME_DARK_BRIGHTNESS;
+  return listAlive && conversationBlank;
+}
+// Comparação exata de limites de vista: a reconciliação periódica só deve
+// reaplicar limites que realmente mudaram, para não cutucar a superfície
+// nativa com setBounds/setZoomFactor idênticos a cada 500 ms.
+function boundsEqual(a = {}, b = {}) {
+  return Number(a.x) === Number(b.x) && Number(a.y) === Number(b.y) && Number(a.width) === Number(b.width) && Number(a.height) === Number(b.height);
 }
 const LONG_URL_REFRESH_THRESHOLD = 100;
 function isLongHttpUrl(value, minimumLength = LONG_URL_REFRESH_THRESHOLD) {
@@ -149,4 +191,4 @@ async function restoreSessionsInBatches(accounts, openFn, concurrency = 3) {
   }
   return { ok: failed.length === 0, restored, failed };
 }
-module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };
+module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, boundsEqual, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };

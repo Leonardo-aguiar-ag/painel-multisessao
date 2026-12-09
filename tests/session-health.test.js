@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
+const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, boundsEqual, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
 test('leitura segura do clipboard preserva strings exatamente e neutraliza falhas', () => {
   const value = 'https://example.test/path?a=1&b=2#';
   assert.equal(safeReadClipboardText(() => value), value);
@@ -229,4 +229,58 @@ test('main reconcilia a superfície da WebContentsView após colar URL longa em 
   assert.ok(main.includes('view.webContents.capturePage()'));
   assert.ok(main.includes('whatsapp_long_url_black_frame_reload'));
   assert.ok(main.includes('await view.webContents.reload()'));
+});
+
+// Reprodução do print de 09/12/2026 (0.22.22): a lista de conversas está
+// viva à esquerda e o painel da conversa está preto à direita. O detector
+// de frame inteiro não enxerga esse estado — a lista derruba a proporção
+// de pixels escuros abaixo de 98,5% — e o reload de último recurso nunca
+// dispara. A detecção por região existe para esse estado.
+function buildTestFrame(width, height, paint) {
+  const pixels = Buffer.alloc(width * height * 4, 0);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      const color = paint(x, y);
+      pixels[offset] = color[0]; pixels[offset + 1] = color[1]; pixels[offset + 2] = color[2]; pixels[offset + 3] = color[3];
+    }
+  }
+  return { width, height, pixels };
+}
+test('conversa preta com lista visível: frame inteiro não detecta, região da conversa detecta', () => {
+  const frame = buildTestFrame(200, 120, (x) => (x < 70 ? [120, 150, 180, 255] : [0, 0, 0, 255]));
+  assert.equal(isLikelyBlankFrame(frame), false);
+  assert.equal(isConversationPaneBlank(frame), true);
+});
+test('frame inteiro preto é detectado pelo teste de frame inteiro, não pelo de região', () => {
+  const frame = buildTestFrame(64, 64, () => [0, 0, 0, 255]);
+  assert.equal(isLikelyBlankFrame(frame), true);
+  assert.equal(isConversationPaneBlank(frame), false);
+  assert.equal(isLikelyBlankFrame(frame) || isConversationPaneBlank(frame), true);
+});
+test('painel da conversa pintado no tema escuro (#0b141a) não é confundido com frame preto', () => {
+  const frame = buildTestFrame(200, 120, (x) => (x < 70 ? [120, 150, 180, 255] : [26, 20, 11, 255]));
+  assert.equal(isLikelyBlankFrame(frame), false);
+  assert.equal(isConversationPaneBlank(frame), false);
+});
+test('conversa com conteúdo visível não é detectada como preta', () => {
+  const frame = buildTestFrame(200, 120, (x, y) => (x < 70 ? [120, 150, 180, 255] : (y % 16 < 8 ? [200, 200, 200, 255] : [26, 20, 11, 255])));
+  assert.equal(isConversationPaneBlank(frame), false);
+});
+test('frames inválidos ou pequenos não disparam detecção de conversa preta', () => {
+  assert.equal(isConversationPaneBlank({ width: 0, height: 0, pixels: Buffer.alloc(0) }), false);
+  assert.equal(isConversationPaneBlank({ width: 10, height: 10, pixels: Buffer.alloc(400, 0) }), false);
+  assert.equal(isConversationPaneBlank({}), false);
+});
+test('boundsEqual compara limites por valor exato', () => {
+  assert.equal(boundsEqual({ x: 0, y: 0, width: 100, height: 100 }, { x: 0, y: 0, width: 100, height: 100 }), true);
+  assert.equal(boundsEqual({ x: 0, y: 0, width: 100, height: 100 }, { x: 1, y: 0, width: 100, height: 100 }), false);
+  assert.equal(boundsEqual({ x: 0, y: 0, width: 100, height: 100 }, { x: 0, y: 0, width: 99, height: 100 }), false);
+  assert.equal(boundsEqual({ x: 0, y: 0, width: 100, height: 100 }, {}), false);
+});
+test('main.js usa detecção por região na recuperação após colar URL longa e só reaplica limites que mudaram', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('isConversationPaneBlank'), 'main deve detectar a conversa preta por região');
+  assert.ok(main.includes("region: conversationBlank ? 'conversation' : 'full'"), 'main deve registrar qual região estava preta');
+  assert.ok(main.includes('boundsEqual'), 'main deve comparar limites antes de reaplicar');
 });

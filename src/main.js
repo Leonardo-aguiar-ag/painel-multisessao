@@ -12,7 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -707,20 +707,32 @@ function updateViewBounds() {
     }
     if (activeAccountId) boundsById.set(activeAccountId, bounds);
   }
+  // Reconciliação por comparação: reaplicar limites idênticos a cada 500 ms
+  // cutuca a superfície nativa sem necessidade — e um resize síncrono no
+  // meio da geração da prévia de link já foi a causa raiz da 0.22.15. Se
+  // getBounds falhar, reaplica como antes (não muda o comportamento).
   for (const [id, view] of waViews) {
     if (view.webContents.isDestroyed()) continue;
-    view.setBounds(workspaceVisible && boundsById.has(id) ? boundsById.get(id) : { x: 0, y: 0, width: 0, height: 0 });
+    const nextBounds = workspaceVisible && boundsById.has(id) ? boundsById.get(id) : { x: 0, y: 0, width: 0, height: 0 };
+    let sameBounds = false;
+    try { sameBounds = boundsEqual(view.getBounds(), nextBounds); } catch {}
+    if (!sameBounds) view.setBounds(nextBounds);
     const zoom = Number(viewLayout.zoomByAccount?.[id]);
-    try { view.webContents.setZoomFactor(Number.isFinite(zoom) ? Math.max(0.5, Math.min(2, zoom)) : 1); } catch {}
+    const nextZoom = Number.isFinite(zoom) ? Math.max(0.5, Math.min(2, zoom)) : 1;
+    try { if (view.webContents.getZoomFactor() !== nextZoom) view.webContents.setZoomFactor(nextZoom); } catch {}
   }
   for (const [id, popupView] of popupViews) {
     if (popupView.webContents.isDestroyed()) continue;
     const bounds = boundsById.get(id);
+    let nextPopupBounds;
     if (workspaceVisible && id === activePopupAccountId && bounds) {
       const popupWidth = Math.min(bounds.width, 440);
       const popupHeight = Math.min(bounds.height, 760);
-      popupView.setBounds({ x: bounds.x + bounds.width - popupWidth, y: bounds.y + Math.max(0, Math.round((bounds.height - popupHeight) / 2)), width: popupWidth, height: popupHeight });
-    } else popupView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      nextPopupBounds = { x: bounds.x + bounds.width - popupWidth, y: bounds.y + Math.max(0, Math.round((bounds.height - popupHeight) / 2)), width: popupWidth, height: popupHeight };
+    } else nextPopupBounds = { x: 0, y: 0, width: 0, height: 0 };
+    let samePopupBounds = false;
+    try { samePopupBounds = boundsEqual(popupView.getBounds(), nextPopupBounds); } catch {}
+    if (!samePopupBounds) popupView.setBounds(nextPopupBounds);
   }
 }
 function scheduleDesktopLayoutAfterUrlPaste(accountId, view) {
@@ -772,11 +784,17 @@ async function recoverWhatsAppPageAfterLongUrlPaste(accountId, view, finalAttemp
     })()`, true);
     const image = await view.webContents.capturePage();
     const size = image.getSize();
-    const blank = isLikelyBlankFrame({ width: size.width, height: size.height, pixels: image.toBitmap() });
+    const frame = { width: size.width, height: size.height, pixels: image.toBitmap() };
+    // O teste de frame inteiro só enxerga a tela toda preta. Quando a lista
+    // está viva e só o painel da conversa está preto (print de 09/12/2026),
+    // ele retorna falso e o reload de último recurso nunca dispara — por
+    // isso a detecção por região entra na mesma decisão.
+    const conversationBlank = isConversationPaneBlank(frame);
+    const blank = isLikelyBlankFrame(frame) || conversationBlank;
     if (blank && finalAttempt) {
       const currentUrl = view.webContents.getURL();
       if (currentUrl.startsWith(WA_URL)) {
-        logger.warn('whatsapp_long_url_black_frame_reload', { accountId: normalizeId(accountId) });
+        logger.warn('whatsapp_long_url_black_frame_reload', { accountId: normalizeId(accountId), region: conversationBlank ? 'conversation' : 'full' });
         await view.webContents.reload();
         return true;
       }

@@ -1,5 +1,25 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.23] — conversa preta com lista visível após colar link
+
+- Causa raiz: o detector de frame preto da 0.22.22 só enxergava a tela
+  toda preta (≥98,5% dos pixels escuros no frame inteiro). No estado do
+  print de 09/12/2026 a lista de conversas está viva e só o painel da
+  conversa está preto — a lista derruba a proporção de escuros e o reload
+  de último recurso nunca disparava. A detecção agora é por região: lista
+  viva + conversa preta dispara o mesmo reload controlado (uma vez, na
+  última etapa, só na URL do WhatsApp Web), com a região registrada no log.
+- O fundo pintado do tema escuro (#0b141a, brilho ~19) fica acima do
+  limiar de preto (18) e não dispara falso positivo; o mesmo vale para
+  conversa com conteúdo e para frame inteiro preto (que continua coberto
+  pelo detector antigo).
+- A reconciliação de limites de 500 ms agora só reaplica `setBounds` /
+  `setZoomFactor` quando os limites realmente mudaram, em vez de cutucar
+  a superfície nativa com valores idênticos sem parar — um resize
+  síncrono no meio da geração da prévia já foi a causa raiz da 0.22.15.
+- A suíte automatizada passou com 121 testes (7 novos, incluindo a
+  reprodução do estado do print).
+
 ## [0.22.22] — fallback para frame preto após colagem
 
 - O WhatsApp agora recebe eventos de `resize` e `scroll` após a prévia assíncrona, forçando a atualização interna da área da conversa.
@@ -48,7 +68,7 @@
   também cobre a opção Colar do menu contextual e sincroniza os controles
   do painel com o layout aplicado.
 
-## [0.22.15] — não lançada
+## [0.22.15] — lançada em 08/12/2026
 
 - Colar um link não troca mais o layout no meio do evento de colar: a
   mudança para o modo computador agora é adiada para fora do evento, para
