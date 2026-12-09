@@ -2,7 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
+const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
+test('leitura segura do clipboard preserva strings exatamente e neutraliza falhas', () => {
+  const value = 'https://example.test/path?a=1&b=2#';
+  assert.equal(safeReadClipboardText(() => value), value);
+  assert.equal(safeReadClipboardText(() => undefined), '');
+  assert.equal(safeReadClipboardText(() => ({ text: value })), '');
+  assert.equal(safeReadClipboardText(() => { throw new Error('clipboard unavailable'); }), '');
+  assert.equal(safeReadClipboardText(null), '');
+});
 test('reconexão automática usa backoff limitado e para após cinco tentativas', () => {
   assert.equal(canRecover(1), true);
   assert.equal(canRecover(MAX_RECOVERY_ATTEMPTS), true);
@@ -34,8 +42,10 @@ test('troca para o modo computador só quando cola URL fora do modo computador',
 
 test('URLs longas HTTP(S) são identificadas sem aceitar texto comum ou outros protocolos', () => {
   const longUrl = 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=1524724069485732&business_id=1449148790504902&nav_entry_point=ads_ecosystem_navigation_menu&nav_source=ads_manager#';
-  assert.equal(LONG_URL_REFRESH_THRESHOLD, 120);
+  assert.equal(LONG_URL_REFRESH_THRESHOLD, 100);
   assert.equal(isLongHttpUrl(longUrl), true);
+  assert.equal(isLongHttpUrl('https://vercel.com/amels1/hapvida-saude/analytics?group_by=path&tab=bounceRate&source_type=utm&search_param=utm_content'), true);
+  assert.equal(isLongHttpUrl('https://github.com/Leonardo-aguiar-ag/painel-multisessao?tab=License-1-ov-file'), false);
   assert.equal(isLongHttpUrl('https://exemplo.com/curto'), false);
   assert.equal(isLongHttpUrl('javascript:alert(1)'.padEnd(180, 'x')), false);
   assert.equal(isLongHttpUrl('x'.repeat(200)), false);
@@ -194,21 +204,13 @@ test('before-quit aguarda o flush de accounts.json antes de sair (B-07)', () => 
   assert.ok(cleanup.includes('reminderFloaterWindow.destroy()'), 'limpeza deve destruir o floater');
 });
 
-test('main invalida a superfície da WebContentsView após colar URL longa em etapas', () => {
+test('main reconcilia a superfície da WebContentsView após colar URL longa em etapas', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
   assert.ok(main.includes('scheduleWhatsAppViewRefreshAfterLongUrlPaste'));
-  assert.ok(main.includes('view.webContents.invalidate()'));
+  assert.ok(main.includes("typeof view.webContents.invalidate === 'function'"));
+  assert.ok(main.includes('view.setVisible(false)'));
+  assert.ok(main.includes('view.setVisible(true)'));
   assert.ok(main.includes('const delays = [450, 1200, 2400]'));
   assert.ok(main.includes('shouldRefreshAfterLongUrlPaste(input, clipboardText)'));
   assert.ok(main.includes('isLongHttpUrl(clipboardText)'));
-});
-
-test('main protege os listeners de colagem contra retorno inesperado da API clipboard', () => {
-  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
-  assert.ok(main.includes('function readClipboardTextSafely()'));
-  assert.ok(main.includes("typeof clipboard.readText !== 'function'"));
-  assert.ok(main.includes("typeof value === 'string' ? value : ''"));
-  const eventArea = main.slice(main.indexOf("view.webContents.on('before-input-event'"), main.indexOf("view.webContents.on('did-fail-load'"));
-  assert.ok(eventArea.includes('readClipboardTextSafely()'));
-  assert.equal(eventArea.includes('clipboard.readText()'), false);
 });

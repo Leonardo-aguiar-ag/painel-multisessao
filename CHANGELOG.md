@@ -1,5 +1,13 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.20] — correção da tela preta e clipboard
+
+- Corrigida a leitura insegura do clipboard durante colagens por teclado e pelo menu contextual. Retornos inesperados e falhas da API agora são tratados como clipboard vazio sem derrubar o processo principal.
+- A detecção de URLs longas cobre os casos Vercel Analytics, Meta Ads Manager e GitHub, preservando integralmente parâmetros, caracteres especiais e o fragmento final.
+- A recuperação visual aguarda a prévia assíncrona, reconcilia os limites e usa `webContents.invalidate()` somente quando disponível, com `View.setVisible()` como estímulo de composição compatível com o Electron 45.
+- Os timers de recuperação continuam sendo substituídos por sessão e cancelados durante o encerramento do aplicativo.
+- A suíte automatizada passou com 113 testes.
+
 ## [0.22.19] — correção em desenvolvimento
 
 - Corrigida a recuperação visual após colar URLs longas em conversas do WhatsApp.

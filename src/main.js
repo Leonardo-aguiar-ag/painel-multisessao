@@ -12,7 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -621,13 +621,7 @@ async function writeVaultFromExplicitRestore(value) {
 // Electron normalmente retorna string em clipboard.readText(), mas validamos o tipo
 // para que uma resposta inesperada da API nunca derrube o processo principal.
 function readClipboardTextSafely() {
-  try {
-    if (!clipboard || typeof clipboard.readText !== 'function') return '';
-    const value = clipboard.readText();
-    return typeof value === 'string' ? value : '';
-  } catch {
-    return '';
-  }
+  return safeReadClipboardText(clipboard?.readText?.bind(clipboard));
 }
 function normalizeId(value) { return typeof value === 'string' ? value.slice(0, 80) : ''; }
 function waPartition(accountId) { return `persist:wa-account-${accountId}`; }
@@ -768,8 +762,15 @@ function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
           updateViewBounds();
           const bounds = view.getBounds();
           if (bounds.width > 0 && bounds.height > 0) view.setBounds({ ...bounds });
-          view.webContents.invalidate();
-          logger.info('whatsapp_long_url_view_invalidated', { accountId: id, stage: index + 1 });
+          if (typeof view.webContents.invalidate === 'function') view.webContents.invalidate();
+          // WebContentsView is not configured for offscreen rendering. Toggle the
+          // supported View visibility as a compositor nudge when invalidate() is
+          // unavailable or when Chromium did not present the requested frame.
+          if (typeof view.setVisible === 'function') {
+            view.setVisible(false);
+            view.setVisible(true);
+          }
+          logger.info('whatsapp_long_url_view_reconciled', { accountId: id, stage: index + 1 });
         } catch (error) {
           logger.warn('whatsapp_long_url_view_invalidation_failed', { accountId: id, stage: index + 1, message: String(error?.message || error).slice(0, 200) });
         }
