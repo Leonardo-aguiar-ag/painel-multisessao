@@ -12,9 +12,13 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isConversationPaneBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, shouldReloadBlankPane, recordBlankPaneReload, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
-const logger = createLogger('main');
+// Log em arquivo (além do console): %APPDATA%\<nome-do-app>\logs\painel.log,
+// com rotação de ~1 MB (1 backup). O caminho é resolvido sob demanda porque
+// `dataPath` depende de `app.getPath('userData')`.
+const logger = createLogger('main', { filePath: () => dataPath(path.join('logs', 'painel.log')) });
+function getLogFilePath() { try { return dataPath(path.join('logs', 'painel.log')); } catch { return ''; } }
 let mainWindow;
 let reminderFloaterWindow = null;
 let reminderFloaterDismissed = false;
@@ -43,6 +47,15 @@ const MAX_EXTENSION_FILES = 25000;
 const MAX_ACCOUNTS = 32;
 const MAX_VISIBLE_SESSIONS = 8;
 const SESSION_HEALTH_INTERVAL_MS = 7000;
+// Verificação de painel preto fora do fluxo de paste: ~2 s após a carga,
+// ~1,2 s ao exibir a sessão e watchdog lento de 30 s só para a vista ativa
+// (capturePage a cada 7 s por sessão seria pesado demais).
+const BLACK_PANE_LOAD_CHECK_DELAY_MS = 2000;
+const BLACK_PANE_VISIBLE_CHECK_DELAY_MS = 1200;
+const BLACK_PANE_PASTE_CHECK_DELAY_MS = 1200;
+const BLACK_PANE_WATCHDOG_INTERVAL_MS = 30000;
+// Tempo para a repintura leve assentar antes da recaptura do frame.
+const BLACK_PANE_REPAINT_SETTLE_MS = 600;
 app.userAgentFallback = waUserAgent;
 
 const waViews = new Map();
@@ -69,6 +82,12 @@ const sessionRecoveryQueue = [];
 let sessionRecoveryRunning = false;
 const pasteLayoutTimers = new Map();
 const pasteRefreshTimers = new Map();
+const blackPaneCheckTimers = new Map();
+const blackPaneWatchdogTimers = new Map();
+// Histórico de reloads por painel preto (timestamps), para a trava de
+// shouldReloadBlankPane. Separado de sessionRecoveryAttempts, que é zerado
+// a cada did-finish-load e entraria em loop se fosse o limite.
+const blankPaneReloadHistory = new Map();
 let mainProcessLocked = false;
 let activeAccountId = null;
 let activeAccountIds = [];
@@ -772,38 +791,159 @@ function reattachWhatsAppViewForCompositor(accountId, view) {
     return false;
   }
 }
-async function recoverWhatsAppPageAfterLongUrlPaste(accountId, view, finalAttempt) {
-  if (!view || view.webContents.isDestroyed()) return false;
+function isWhatsAppViewVisible(accountId, view) {
+  const id = normalizeId(accountId);
+  return Boolean(id && view && !view.webContents.isDestroyed() && workspaceVisible && (activeAccountId === id || activeAccountIds.includes(id)));
+}
+// Captura o frame da vista e classifica o estado do painel: frame inteiro
+// preto ou conversa preta (preto puro ou fundo cinza-escuro uniforme) com
+// a lista viva. Devolve também as estatísticas da região, para o log
+// registrar o perfil real do frame quando o painel estiver vazio.
+async function captureWhatsAppFrameStats(view) {
+  await view.webContents.executeJavaScript(`(() => {
+    document.documentElement?.getBoundingClientRect();
+    document.body?.getBoundingClientRect();
+    window.dispatchEvent(new Event('resize'));
+    window.dispatchEvent(new Event('scroll'));
+    return true;
+  })()`, true);
+  const image = await view.webContents.capturePage();
+  const size = image.getSize();
+  const frame = { width: size.width, height: size.height, pixels: image.toBitmap() };
+  // O teste de frame inteiro só enxerga a tela toda preta. Quando a lista
+  // está viva e só o painel da conversa está preto (print de 09/12/2026),
+  // ele retorna falso e o reload de último recurso nunca dispara — por
+  // isso a detecção por região entra na mesma decisão.
+  const conversationBlank = isConversationPaneBlank(frame);
+  const blank = isLikelyBlankFrame(frame) || conversationBlank;
+  const round3 = (value) => (Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null);
+  const fullStats = sampleFrameDarkness(frame);
+  const conversationStats = sampleFrameDarkness(frame, { x: Math.floor(size.width * 0.4), y: 0, width: size.width - Math.floor(size.width * 0.4), height: size.height });
+  return {
+    blank,
+    conversationBlank,
+    region: conversationBlank ? 'conversation' : 'full',
+    detection: conversationBlank ? describeConversationBlank(frame) : (blank ? 'black' : null),
+    stats: {
+      full: fullStats ? { darkRatio: round3(fullStats.darkRatio), meanBrightness: round3(fullStats.meanBrightness) } : null,
+      conversation: conversationStats ? { darkRatio: round3(conversationStats.darkRatio), meanBrightness: round3(conversationStats.meanBrightness), uniformRatio: round3(conversationStats.uniformRatio) } : null,
+    },
+  };
+}
+// Recuperação do painel preto: repintura leve ANTES do reload. Trocar de
+// conversa e voltar restaura o painel sem recarregar a página — o mesmo
+// efeito é tentado aqui (reaplicar limites, invalidate, reanexar a vista),
+// com recaptura após um curto atraso; só se continuar preto a página é
+// recarregada, como último recurso e dentro da trava de reload.
+async function attemptBlackPaneRecovery(accountId, view, trigger, region) {
+  const id = normalizeId(accountId);
+  let reattached = false;
   try {
-    await view.webContents.executeJavaScript(`(() => {
-      document.documentElement?.getBoundingClientRect();
-      document.body?.getBoundingClientRect();
-      window.dispatchEvent(new Event('resize'));
-      window.dispatchEvent(new Event('scroll'));
-      return true;
-    })()`, true);
-    const image = await view.webContents.capturePage();
-    const size = image.getSize();
-    const frame = { width: size.width, height: size.height, pixels: image.toBitmap() };
-    // O teste de frame inteiro só enxerga a tela toda preta. Quando a lista
-    // está viva e só o painel da conversa está preto (print de 09/12/2026),
-    // ele retorna falso e o reload de último recurso nunca dispara — por
-    // isso a detecção por região entra na mesma decisão.
-    const conversationBlank = isConversationPaneBlank(frame);
-    const blank = isLikelyBlankFrame(frame) || conversationBlank;
-    if (blank && finalAttempt) {
-      const currentUrl = view.webContents.getURL();
-      if (currentUrl.startsWith(WA_URL)) {
-        logger.warn('whatsapp_long_url_black_frame_reload', { accountId: normalizeId(accountId), region: conversationBlank ? 'conversation' : 'full' });
-        await view.webContents.reload();
-        return true;
-      }
-    }
-    return !blank;
+    updateViewBounds();
+    const bounds = view.getBounds();
+    if (bounds.width > 0 && bounds.height > 0) view.setBounds({ ...bounds });
+    if (typeof view.webContents.invalidate === 'function') view.webContents.invalidate();
+    reattached = reattachWhatsAppViewForCompositor(id, view);
   } catch (error) {
-    logger.warn('whatsapp_long_url_page_recovery_failed', { accountId: normalizeId(accountId), message: String(error?.message || error).slice(0, 200) });
+    logger.warn('whatsapp_black_pane_repaint_failed', { accountId: id, trigger, region, message: String(error?.message || error).slice(0, 200) });
+  }
+  logger.info('whatsapp_black_pane_repaint_attempt', { accountId: id, trigger, region, reattached });
+  await new Promise((resolve) => setTimeout(resolve, BLACK_PANE_REPAINT_SETTLE_MS));
+  if (!view || view.webContents.isDestroyed()) return false;
+  let recaptured;
+  try {
+    recaptured = await captureWhatsAppFrameStats(view);
+  } catch (error) {
+    logger.warn('whatsapp_black_pane_check_failed', { accountId: id, trigger, region, message: String(error?.message || error).slice(0, 200) });
     return false;
   }
+  const history = blankPaneReloadHistory.get(id) || [];
+  const action = decideBlankPaneAction({ blank: true, blankAfterRepaint: recaptured.blank, reloadAllowed: shouldReloadBlankPane(history, Date.now()) });
+  if (action === 'repainted') {
+    logger.info('whatsapp_black_pane_repaint_recovered', { accountId: id, trigger, region });
+    return true;
+  }
+  if (action === 'exhausted') {
+    logger.warn('whatsapp_black_pane_reload_exhausted', { accountId: id, trigger, region, reloadsInWindow: history.length });
+    return false;
+  }
+  if (action !== 'reload') return false;
+  const currentUrl = view.webContents.getURL();
+  if (!currentUrl.startsWith(WA_URL)) return false;
+  blankPaneReloadHistory.set(id, recordBlankPaneReload(history, Date.now()));
+  logger.warn('whatsapp_long_url_black_frame_reload', { accountId: id, region: recaptured.region, trigger });
+  await view.webContents.reload();
+  return true;
+}
+// Verifica o painel da vista ativa e, se estiver preto, tenta recuperar
+// (repintura leve, depois reload como último recurso). Devolve true quando
+// o painel está ok ou foi recuperado, false quando continua preto.
+async function verifyWhatsAppPane(accountId, view, trigger) {
+  const id = normalizeId(accountId);
+  if (!id || !view || view.webContents.isDestroyed()) return false;
+  if (!isWhatsAppViewVisible(id, view)) return false;
+  let captured;
+  try {
+    captured = await captureWhatsAppFrameStats(view);
+  } catch (error) {
+    logger.warn('whatsapp_black_pane_check_failed', { accountId: id, trigger, message: String(error?.message || error).slice(0, 200) });
+    return false;
+  }
+  if (!captured.blank) return true;
+  logger.warn('whatsapp_black_pane_detected', { accountId: id, trigger, region: captured.region, detection: captured.detection, stats: captured.stats });
+  return attemptBlackPaneRecovery(id, view, trigger, captured.region);
+}
+function scheduleBlackPaneCheck(accountId, view, trigger, delayMs) {
+  const id = normalizeId(accountId);
+  if (!id || !view || view.webContents.isDestroyed()) return;
+  const key = `${id}:${trigger}`;
+  const previous = blackPaneCheckTimers.get(key);
+  if (previous) clearTimeout(previous);
+  const timer = setTimeout(() => {
+    blackPaneCheckTimers.delete(key);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    void verifyWhatsAppPane(id, view, trigger);
+  }, delayMs);
+  timer.unref?.();
+  blackPaneCheckTimers.set(key, timer);
+}
+function startBlackPaneWatchdog(accountId, view) {
+  const id = normalizeId(accountId);
+  if (!id || !view) return;
+  if (blackPaneWatchdogTimers.has(id)) clearInterval(blackPaneWatchdogTimers.get(id));
+  const timer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (waViews.get(id) !== view || view.webContents.isDestroyed()) return;
+    void verifyWhatsAppPane(id, view, 'poll');
+  }, BLACK_PANE_WATCHDOG_INTERVAL_MS);
+  timer.unref?.();
+  blackPaneWatchdogTimers.set(id, timer);
+}
+function clearBlackPaneTimers(accountId) {
+  const id = normalizeId(accountId);
+  for (const [key, timer] of [...blackPaneCheckTimers.entries()]) {
+    if (key.startsWith(`${id}:`)) { clearTimeout(timer); blackPaneCheckTimers.delete(key); }
+  }
+  const watchdog = blackPaneWatchdogTimers.get(id);
+  if (watchdog) clearInterval(watchdog);
+  blackPaneWatchdogTimers.delete(id);
+}
+async function recoverWhatsAppPageAfterLongUrlPaste(accountId, view, finalAttempt) {
+  if (!view || view.webContents.isDestroyed()) return false;
+  // Etapas intermediárias: só observam, sem recarregar (comportamento da
+  // 0.22.23 preservado — o reload continua reservado à última tentativa).
+  if (!finalAttempt) {
+    try {
+      const captured = await captureWhatsAppFrameStats(view);
+      return !captured.blank;
+    } catch (error) {
+      logger.warn('whatsapp_long_url_page_recovery_failed', { accountId: normalizeId(accountId), message: String(error?.message || error).slice(0, 200) });
+      return false;
+    }
+  }
+  // Última tentativa: verificação completa — repintura leve primeiro, reload
+  // só se continuar preto e dentro da trava.
+  return verifyWhatsAppPane(accountId, view, 'paste');
 }
 function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
   const id = normalizeId(accountId);
@@ -874,6 +1014,7 @@ function suspendWhatsAppView(accountId) {
   const poller = sessionStatusPollers.get(id);
   if (poller) clearInterval(poller);
   sessionStatusPollers.delete(id);
+  clearBlackPaneTimers(id);
   closeExtensionPopup(id);
   try { mainWindow?.contentView.removeChildView(view); } catch {}
   try { if (!view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
@@ -1035,7 +1176,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       if (!allowedNavigation(target, id)) { event.preventDefault(); openExternalUrl(target); }
     });
     view.webContents.on('did-start-loading', () => publishSessionStatus(id, 'loading', 'Carregando WhatsApp Web…'));
-    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); updateViewBounds(); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); await applySessionStorageSnapshot(view.webContents, snapshot); } void inspectWhatsAppStatus(id, view); });
+    view.webContents.on('did-finish-load', async () => { sessionRecoveryAttempts.delete(id); updateViewBounds(); const snapshot = pendingSessionStorageSnapshots.get(id); if (snapshot) { pendingSessionStorageSnapshots.delete(id); await applySessionStorageSnapshot(view.webContents, snapshot); } void inspectWhatsAppStatus(id, view); scheduleBlackPaneCheck(id, view, 'load', BLACK_PANE_LOAD_CHECK_DELAY_MS); });
     view.webContents.on('page-title-updated', (_event, title) => {
       touchSessionActivity(id);
       const count = parseTitleUnread(title);
@@ -1050,6 +1191,11 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       }
       if (shouldRefreshAfterLongUrlPaste(input, clipboardText)) {
         scheduleWhatsAppViewRefreshAfterLongUrlPaste(id, view);
+      } else if (shouldCheckBlankPaneAfterUrlPaste(input, clipboardText)) {
+        // URL curta (ex.: Affix, 95 caracteres): não dispara o fluxo de 3
+        // etapas, mas a prévia também pode deixar o painel preto — agenda
+        // só a verificação do painel.
+        scheduleBlackPaneCheck(id, view, 'paste', BLACK_PANE_PASTE_CHECK_DELAY_MS);
       }
     });
     view.webContents.on('context-menu', (_event, params) => {
@@ -1057,6 +1203,8 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       if (params.isEditable && isLongHttpUrl(clipboardText)) {
         if (viewLayout.mode !== 'desktop') scheduleDesktopLayoutAfterUrlPaste(id, view);
         scheduleWhatsAppViewRefreshAfterLongUrlPaste(id, view);
+      } else if (params.isEditable && isHttpUrl(clipboardText)) {
+        scheduleBlackPaneCheck(id, view, 'paste', BLACK_PANE_PASTE_CHECK_DELAY_MS);
       }
     });
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
@@ -1077,6 +1225,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     mainWindow.contentView.addChildView(view);
     waViews.set(id, view);
     startSessionStatusPolling(id, view);
+    startBlackPaneWatchdog(id, view);
   }
   try { view.webContents.setAudioMuted(!normalizeMediaSettings(account.mediaSettings).audioOutputEnabled); } catch {}
   if (display) { activeAccountId = id; if (!activeAccountIds.includes(id)) activeAccountIds = [id]; workspaceVisible = true; }
@@ -1096,6 +1245,9 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       }
     } else loading.catch((error) => publishSessionStatus(id, 'error', error.message, true));
   } else void inspectWhatsAppStatus(id, view);
+  // Ao exibir a sessão, verifica o painel depois da pintura (~1,2 s): o
+  // painel pode já nascer preto sem nenhum paste novo.
+  if (display) scheduleBlackPaneCheck(id, view, 'visible', BLACK_PANE_VISIBLE_CHECK_DELAY_MS);
   return { ok: true, accountId: id, userAgentVersion: chromeVersion, viewMode: viewLayout.mode };
 }
 async function openConversationByPhone(accountId, phoneValue) {
@@ -1740,13 +1892,17 @@ function createMainWindow() {
     if (memoryGuardTimer) { clearInterval(memoryGuardTimer); memoryGuardTimer = null; }
   for (const timer of sessionStatusPollers.values()) clearInterval(timer);
     sessionStatusPollers.clear();
+    for (const timer of blackPaneCheckTimers.values()) clearTimeout(timer);
+    blackPaneCheckTimers.clear();
+    for (const timer of blackPaneWatchdogTimers.values()) clearInterval(timer);
+    blackPaneWatchdogTimers.clear();
     waViews.clear(); popupViews.clear(); activeAccountId = null; activeAccountIds = []; activePopupAccountId = null; mainWindow = null;
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.on('focus', updateUnreadBadge);
 }
 
-ipcMain.handle('app:status', () => ({ version: app.getVersion(), secureStorageAvailable: secureStoreAvailable(), localOnly: true, waUserAgent, chromeVersion, maxAccounts: MAX_ACCOUNTS, maxVisibleSessions: MAX_VISIBLE_SESSIONS, viewLayout: { ...viewLayout }, chromeLayout: { ...chromeLayout }, singleInstanceLock: hasSingleInstanceLock, systemTheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' }));
+ipcMain.handle('app:status', () => ({ version: app.getVersion(), secureStorageAvailable: secureStoreAvailable(), localOnly: true, waUserAgent, chromeVersion, maxAccounts: MAX_ACCOUNTS, maxVisibleSessions: MAX_VISIBLE_SESSIONS, viewLayout: { ...viewLayout }, chromeLayout: { ...chromeLayout }, singleInstanceLock: hasSingleInstanceLock, systemTheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', logFilePath: getLogFilePath() }));
 ipcMain.handle('google:status', withLockGate(() => googleCalendar.status()));
 ipcMain.handle('google:configure', withLockGate((_event, clientId, clientSecret) => googleCalendar.configure(clientId, clientSecret)));
 ipcMain.handle('google:connect', withLockGate(() => googleCalendar.connect()));
@@ -1939,6 +2095,7 @@ ipcMain.handle('accounts:remove', async (_event, accountId) => {
     const poller = sessionStatusPollers.get(id);
     if (poller) clearInterval(poller);
     sessionStatusPollers.delete(id);
+    clearBlackPaneTimers(id);
     const recovery = sessionRecoveryAttempts.get(id);
     if (recovery?.timer) clearTimeout(recovery.timer);
     sessionRecoveryAttempts.delete(id);
@@ -2341,6 +2498,10 @@ function cleanupBeforeQuit() {
   pasteLayoutTimers.clear();
   for (const timer of pasteRefreshTimers.values()) clearTimeout(timer);
   pasteRefreshTimers.clear();
+  for (const timer of blackPaneCheckTimers.values()) clearTimeout(timer);
+  blackPaneCheckTimers.clear();
+  for (const timer of blackPaneWatchdogTimers.values()) clearInterval(timer);
+  blackPaneWatchdogTimers.clear();
   if (memoryGuardTimer) { clearInterval(memoryGuardTimer); memoryGuardTimer = null; }
   if (idleGuardTimer) { clearInterval(idleGuardTimer); idleGuardTimer = null; }
   for (const timer of sessionStatusPollers.values()) clearInterval(timer);
