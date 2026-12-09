@@ -33,7 +33,7 @@
   O `sessionRecoveryAttempts` não serve de limite porque é zerado a cada
   `did-finish-load`.
 - Log em arquivo: as mesmas linhas JSON do console agora vão também para
-  `%APPDATA%\Painel Multi-sessão\logs\painel.log`, com rotação de ~1 MB
+  `%APPDATA%\painel-multisessao-wa\logs\painel.log`, com rotação de ~1 MB
   (1 backup, `painel.log.1`). O caminho aparece em `app:status`
   (`logFilePath`).
 - O evento de reload passa a incluir o gatilho:
