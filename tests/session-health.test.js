@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
+const { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('../src/session-health');
 test('leitura segura do clipboard preserva strings exatamente e neutraliza falhas', () => {
   const value = 'https://example.test/path?a=1&b=2#';
   assert.equal(safeReadClipboardText(() => value), value);
@@ -10,6 +10,15 @@ test('leitura segura do clipboard preserva strings exatamente e neutraliza falha
   assert.equal(safeReadClipboardText(() => ({ text: value })), '');
   assert.equal(safeReadClipboardText(() => { throw new Error('clipboard unavailable'); }), '');
   assert.equal(safeReadClipboardText(null), '');
+});
+test('frame uniforme preto é detectado sem classificar conteúdo visível como preto', () => {
+  const black = Buffer.alloc(64 * 64 * 4, 0);
+  for (let i = 3; i < black.length; i += 4) black[i] = 255;
+  const visible = Buffer.from(black);
+  for (let i = 0; i < visible.length; i += 4) { visible[i] = 120; visible[i + 1] = 150; visible[i + 2] = 180; visible[i + 3] = 255; }
+  assert.equal(isLikelyBlankFrame({ width: 64, height: 64, pixels: black }), true);
+  assert.equal(isLikelyBlankFrame({ width: 64, height: 64, pixels: visible }), false);
+  assert.equal(isLikelyBlankFrame({ width: 0, height: 0, pixels: black }), false);
 });
 test('reconexão automática usa backoff limitado e para após cinco tentativas', () => {
   assert.equal(canRecover(1), true);
@@ -216,4 +225,8 @@ test('main reconcilia a superfície da WebContentsView após colar URL longa em 
   assert.ok(main.includes('const delays = [450, 1200, 2400]'));
   assert.ok(main.includes('shouldRefreshAfterLongUrlPaste(input, clipboardText)'));
   assert.ok(main.includes('isLongHttpUrl(clipboardText)'));
+  assert.ok(main.includes("window.dispatchEvent(new Event('resize'))"));
+  assert.ok(main.includes('view.webContents.capturePage()'));
+  assert.ok(main.includes('whatsapp_long_url_black_frame_reload'));
+  assert.ok(main.includes('await view.webContents.reload()'));
 });

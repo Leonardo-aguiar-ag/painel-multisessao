@@ -1,5 +1,12 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.22] — fallback para frame preto após colagem
+
+- O WhatsApp agora recebe eventos de `resize` e `scroll` após a prévia assíncrona, forçando a atualização interna da área da conversa.
+- A captura da `WebContentsView` identifica um frame uniformemente preto. Se a área continuar preta após as tentativas de recomposição, a mesma sessão é recarregada uma única vez na URL atual.
+- O recarregamento é condicionado ao diagnóstico visual, não ocorre em colagens normais e não recria a sessão nem altera os dados persistidos.
+- A suíte automatizada passou com 114 testes.
+
 ## [0.22.21] — correção da recomposição da WebContentsView
 
 - Removida a alternância `setVisible(false/true)` usada na recuperação de URLs longas. Essa operação pode deixar a `WebContentsView` apenas com o fundo pintado.

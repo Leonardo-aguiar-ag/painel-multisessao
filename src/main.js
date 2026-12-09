@@ -12,7 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, isLongHttpUrl, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 const logger = createLogger('main');
 let mainWindow;
@@ -760,6 +760,33 @@ function reattachWhatsAppViewForCompositor(accountId, view) {
     return false;
   }
 }
+async function recoverWhatsAppPageAfterLongUrlPaste(accountId, view, finalAttempt) {
+  if (!view || view.webContents.isDestroyed()) return false;
+  try {
+    await view.webContents.executeJavaScript(`(() => {
+      document.documentElement?.getBoundingClientRect();
+      document.body?.getBoundingClientRect();
+      window.dispatchEvent(new Event('resize'));
+      window.dispatchEvent(new Event('scroll'));
+      return true;
+    })()`, true);
+    const image = await view.webContents.capturePage();
+    const size = image.getSize();
+    const blank = isLikelyBlankFrame({ width: size.width, height: size.height, pixels: image.toBitmap() });
+    if (blank && finalAttempt) {
+      const currentUrl = view.webContents.getURL();
+      if (currentUrl.startsWith(WA_URL)) {
+        logger.warn('whatsapp_long_url_black_frame_reload', { accountId: normalizeId(accountId) });
+        await view.webContents.reload();
+        return true;
+      }
+    }
+    return !blank;
+  } catch (error) {
+    logger.warn('whatsapp_long_url_page_recovery_failed', { accountId: normalizeId(accountId), message: String(error?.message || error).slice(0, 200) });
+    return false;
+  }
+}
 function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
   const id = normalizeId(accountId);
   if (!id || !view || view.webContents.isDestroyed()) return;
@@ -781,6 +808,7 @@ function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
           if (typeof view.webContents.invalidate === 'function') view.webContents.invalidate();
           const reattached = reattachWhatsAppViewForCompositor(id, view);
           logger.info('whatsapp_long_url_view_reconciled', { accountId: id, stage: index + 1, reattached });
+          void recoverWhatsAppPageAfterLongUrlPaste(id, view, index + 1 === delays.length);
         } catch (error) {
           logger.warn('whatsapp_long_url_view_invalidation_failed', { accountId: id, stage: index + 1, message: String(error?.message || error).slice(0, 200) });
         }

@@ -10,6 +10,25 @@ function safeReadClipboardText(readText) {
     return typeof value === 'string' ? value : '';
   } catch { return ''; }
 }
+function isLikelyBlankFrame(frame = {}) {
+  const width = Number(frame.width), height = Number(frame.height), pixels = frame.pixels;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 16 || height < 16 || !pixels || pixels.length < 4) return false;
+  const stride = Math.max(4, Math.floor(Math.sqrt((width * height) / 4096)) * 4);
+  let sampled = 0, dark = 0, brightnessTotal = 0;
+  for (let y = 0; y < height; y += stride) {
+    for (let x = 0; x < width; x += stride) {
+      const offset = (y * width + x) * 4;
+      const blue = pixels[offset], green = pixels[offset + 1], red = pixels[offset + 2], alpha = pixels[offset + 3];
+      if (alpha === 0) continue;
+      const brightness = (red + green + blue) / 3;
+      sampled++;
+      brightnessTotal += brightness;
+      if (brightness <= 18) dark++;
+    }
+  }
+  if (!sampled) return false;
+  return dark / sampled >= 0.985 && brightnessTotal / sampled <= 18;
+}
 const LONG_URL_REFRESH_THRESHOLD = 100;
 function isLongHttpUrl(value, minimumLength = LONG_URL_REFRESH_THRESHOLD) {
   const candidate = String(value || '').trim();
@@ -130,4 +149,4 @@ async function restoreSessionsInBatches(accounts, openFn, concurrency = 3) {
   }
   return { ok: failed.length === 0, restored, failed };
 }
-module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };
+module.exports = { MAX_RECOVERY_ATTEMPTS, recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, isLikelyBlankFrame, LONG_URL_REFRESH_THRESHOLD, isLongHttpUrl, shouldRefreshAfterLongUrlPaste, isUrlPasteShortcut, shouldSwitchToDesktopOnUrlPaste, attributeMemoryByPid, WA_HEALTH_SELECTORS, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches };
