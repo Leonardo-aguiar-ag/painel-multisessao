@@ -742,8 +742,24 @@ function scheduleDesktopLayoutAfterUrlPaste(accountId, view) {
   pasteLayoutTimers.set(id, timer);
 }
 // A prévia de URLs longas pode terminar após o evento de colagem. Nessa situação,
-// só recalcular os limites não força o Chromium a apresentar um novo frame.
-// Invalide a superfície da sessão em etapas, sem recarregar ou recriar o WhatsApp.
+// só recalcular limites ou alternar a visibilidade pode deixar a camada nativa
+// apenas com o fundo pintado. Reanexar a mesma WebContentsView ao contentView
+// força a recomposição sem destruir o webContents, a sessão ou o histórico.
+function reattachWhatsAppViewForCompositor(accountId, view) {
+  const id = normalizeId(accountId);
+  if (!id || !view || !mainWindow || mainWindow.isDestroyed() || view.webContents.isDestroyed()) return false;
+  if (!workspaceVisible || (activeAccountId !== id && !activeAccountIds.includes(id))) return false;
+  try {
+    const bounds = view.getBounds();
+    mainWindow.contentView.removeChildView(view);
+    mainWindow.contentView.addChildView(view);
+    if (bounds.width > 0 && bounds.height > 0) view.setBounds({ ...bounds });
+    return true;
+  } catch (error) {
+    logger.warn('whatsapp_long_url_view_reattach_failed', { accountId: id, message: String(error?.message || error).slice(0, 200) });
+    return false;
+  }
+}
 function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
   const id = normalizeId(accountId);
   if (!id || !view || view.webContents.isDestroyed()) return;
@@ -763,14 +779,8 @@ function scheduleWhatsAppViewRefreshAfterLongUrlPaste(accountId, view) {
           const bounds = view.getBounds();
           if (bounds.width > 0 && bounds.height > 0) view.setBounds({ ...bounds });
           if (typeof view.webContents.invalidate === 'function') view.webContents.invalidate();
-          // WebContentsView is not configured for offscreen rendering. Toggle the
-          // supported View visibility as a compositor nudge when invalidate() is
-          // unavailable or when Chromium did not present the requested frame.
-          if (typeof view.setVisible === 'function') {
-            view.setVisible(false);
-            view.setVisible(true);
-          }
-          logger.info('whatsapp_long_url_view_reconciled', { accountId: id, stage: index + 1 });
+          const reattached = reattachWhatsAppViewForCompositor(id, view);
+          logger.info('whatsapp_long_url_view_reconciled', { accountId: id, stage: index + 1, reattached });
         } catch (error) {
           logger.warn('whatsapp_long_url_view_invalidation_failed', { accountId: id, stage: index + 1, message: String(error?.message || error).slice(0, 200) });
         }

@@ -1,5 +1,11 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.21] — correção da recomposição da WebContentsView
+
+- Removida a alternância `setVisible(false/true)` usada na recuperação de URLs longas. Essa operação pode deixar a `WebContentsView` apenas com o fundo pintado.
+- Após a prévia assíncrona, a mesma view agora é removida e readicionada ao `contentView`, com os limites reaplicados. O `webContents`, a sessão, o histórico e as mensagens não são destruídos nem recarregados.
+- Mantida a proteção do clipboard e a invalidação condicional quando a API existe.
+
 ## [0.22.20] — correção da tela preta e clipboard
 
 - Corrigida a leitura insegura do clipboard durante colagens por teclado e pelo menu contextual. Retornos inesperados e falhas da API agora são tratados como clipboard vazio sem derrubar o processo principal.

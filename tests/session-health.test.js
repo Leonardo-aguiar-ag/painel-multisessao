@@ -208,8 +208,11 @@ test('main reconcilia a superfície da WebContentsView após colar URL longa em 
   const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
   assert.ok(main.includes('scheduleWhatsAppViewRefreshAfterLongUrlPaste'));
   assert.ok(main.includes("typeof view.webContents.invalidate === 'function'"));
-  assert.ok(main.includes('view.setVisible(false)'));
-  assert.ok(main.includes('view.setVisible(true)'));
+  assert.ok(main.includes('reattachWhatsAppViewForCompositor'));
+  assert.ok(main.includes('mainWindow.contentView.removeChildView(view)'));
+  assert.ok(main.includes('mainWindow.contentView.addChildView(view)'));
+  assert.equal(main.includes('view.setVisible(false)'), false);
+  assert.equal(main.includes('view.setVisible(true)'), false);
   assert.ok(main.includes('const delays = [450, 1200, 2400]'));
   assert.ok(main.includes('shouldRefreshAfterLongUrlPaste(input, clipboardText)'));
   assert.ok(main.includes('isLongHttpUrl(clipboardText)'));
