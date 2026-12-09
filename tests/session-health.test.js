@@ -144,6 +144,14 @@ test('main.js restaura com concorrência limitada e registra o bloqueio por auto
   assert.ok(main.includes("reason: 'auto_suspend_active'"), 'main deve devolver o motivo do bloqueio');
 });
 
+test('colagem de URL agenda o redimensionamento e cobre o menu contextual', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
+  assert.ok(main.includes('scheduleDesktopLayoutAfterUrlPaste'), 'main deve centralizar a troca de layout após colar');
+  assert.ok(main.includes("view.webContents.on('context-menu'"), 'main deve tratar colagem pelo menu contextual');
+  assert.ok(main.includes('}, 350);'), 'a troca deve aguardar a prévia do link');
+  assert.ok(main.includes("'layout-updated'"), 'main deve sincronizar o layout automático com o renderer');
+});
+
 test('before-quit aguarda o flush de accounts.json antes de sair (B-07)', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
   const handler = main.match(/app\.on\('before-quit'[\s\S]*?\n\}\);/)?.[0];

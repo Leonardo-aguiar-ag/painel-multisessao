@@ -67,6 +67,7 @@ let accountsWritePromise = Promise.resolve();
 let vaultWritePromise = Promise.resolve();
 const sessionRecoveryQueue = [];
 let sessionRecoveryRunning = false;
+const pasteLayoutTimers = new Map();
 let mainProcessLocked = false;
 let activeAccountId = null;
 let activeAccountIds = [];
@@ -708,6 +709,22 @@ function updateViewBounds() {
     } else popupView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
   }
 }
+function scheduleDesktopLayoutAfterUrlPaste(accountId, view) {
+  const id = normalizeId(accountId);
+  if (!id || viewLayout.mode === 'desktop' || !view || view.webContents.isDestroyed()) return;
+  const previousTimer = pasteLayoutTimers.get(id);
+  if (previousTimer) clearTimeout(previousTimer);
+  const timer = setTimeout(() => {
+    pasteLayoutTimers.delete(id);
+    if (!mainWindow || mainWindow.isDestroyed() || view.webContents.isDestroyed() || viewLayout.mode === 'desktop') return;
+    viewLayout.mode = 'desktop';
+    persistLayout();
+    updateViewBounds();
+    mainWindow.webContents.send('layout-updated', { layout: { ...viewLayout }, reason: 'url-paste' });
+  }, 350);
+  timer.unref?.();
+  pasteLayoutTimers.set(id, timer);
+}
 function closeExtensionPopup(accountId) {
   const popupView = popupViews.get(accountId);
   if (!popupView) return;
@@ -913,15 +930,15 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
     view.webContents.on('before-input-event', (_event, input) => {
       touchSessionActivity(id);
       if (shouldSwitchToDesktopOnUrlPaste(input, clipboard.readText(), viewLayout.mode)) {
-        // Não trocar o layout no meio do evento de colar: o resize síncrono
-        // pode disputar com a geração da prévia de link do WhatsApp Web.
-        // A colagem em si nunca é impedida — só a troca de modo é adiada.
-        setImmediate(() => {
-          if (mainWindow?.isDestroyed() || view.webContents.isDestroyed()) return;
-          viewLayout.mode = 'desktop';
-          persistLayout();
-          updateViewBounds();
-        });
+        // Aguarde a colagem e a prévia do WhatsApp Web terminarem. O resize
+        // no mesmo ciclo do evento pode deixar a WebContentsView com a área
+        // antiga, exibindo uma faixa vazia ao lado da conversa.
+        scheduleDesktopLayoutAfterUrlPaste(id, view);
+      }
+    });
+    view.webContents.on('context-menu', (_event, params) => {
+      if (params.isEditable && /^https?:\/\/\S+$/i.test(clipboard.readText().trim())) {
+        scheduleDesktopLayoutAfterUrlPaste(id, view);
       }
     });
     view.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {

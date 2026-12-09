@@ -1425,6 +1425,7 @@ async function init() {
   window.panelApi.onWhatsAppNotification((payload) => { if (appLocked) return; window.productivityTools?.addWhatsAppNotification?.(payload); });
   window.panelApi.onSessionError((payload) => { if (appLocked) return; showToast(payload.exhausted ? 'A sessão não se recuperou após várias tentativas. Abra o perfil para tentar novamente.' : 'A sessão caiu; recuperação automática iniciada.', 'warn'); });
   window.panelApi.onUpdateEvent((payload) => { if (appLocked) return; state.updateInfo = { ...payload }; if (state.page === 'settings') render(); });
+  window.panelApi.onLayoutUpdated?.((payload) => { if (appLocked || !payload?.layout) return; state.viewLayout = { ...state.viewLayout, ...payload.layout }; renderSessionNav(); renderWorkspaceTools(); });
   window.panelApi.onMemoryGuard?.((payload) => { if (appLocked) return; showToast(`Memória acima do limite (${payload.limitMb} MB); ${payload.suspended} sessão(ões) inativa(s) foram suspensa(s).`, 'warn'); });
   window.panelApi.onSystemTheme?.((theme) => { state.systemTheme = theme; if (!readUiPreference('panel-theme', '')) { state.theme = theme; applyTheme(theme, false); } });
   ['pointerdown', 'keydown', 'mousemove'].forEach(type => document.addEventListener(type, resetLockTimer, { passive: true }));

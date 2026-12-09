@@ -1,5 +1,12 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.16] — lançada em 09/12/2026
+
+- Corrigida a área vazia ao colar links em uma conversa: a troca para o
+  modo computador agora aguarda a prévia do WhatsApp Web, usa debounce,
+  também cobre a opção Colar do menu contextual e sincroniza os controles
+  do painel com o layout aplicado.
+
 ## [0.22.15] — não lançada
 
 - Colar um link não troca mais o layout no meio do evento de colar: a
