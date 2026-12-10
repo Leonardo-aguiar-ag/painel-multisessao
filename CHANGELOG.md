@@ -1,5 +1,17 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.26] — proteção permanente contra reload ao colar links
+
+- Consolida a correção do commit `915b3b3`: o detector de painel preto nunca
+  recarrega automaticamente o WhatsApp Web, inclusive após colar URLs curtas
+  ou longas. A recuperação continua limitada à repintura e ao reanexamento da
+  `WebContentsView`, preservando a conversa e a prévia do link.
+- Adiciona uma flag explícita (`BLACK_PANE_AUTO_RELOAD_ENABLED = false`) para
+  impedir regressões futuras. Falhas reais de navegação e queda do renderer
+  continuam usando os fluxos controlados de recuperação.
+- A versão portable e o instalador Windows x64 são publicados pela esteira de
+  release do GitHub Actions.
+
 ## [0.22.24] — painel preto ao abrir e após colar qualquer URL
 
 - Causa primária de a 0.22.23 não resolver: a URL da Affix tem 95

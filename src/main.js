@@ -56,6 +56,10 @@ const BLACK_PANE_PASTE_CHECK_DELAY_MS = 1200;
 const BLACK_PANE_WATCHDOG_INTERVAL_MS = 30000;
 // Tempo para a repintura leve assentar antes da recaptura do frame.
 const BLACK_PANE_REPAINT_SETTLE_MS = 600;
+// O painel preto é um problema de composição da WebContentsView. Reload
+// automático destrói a conversa e pode recriar o loop ao gerar prévia de URL.
+// Falhas reais continuam cobertas por did-fail-load/render-process-gone.
+const BLACK_PANE_AUTO_RELOAD_ENABLED = false;
 app.userAgentFallback = waUserAgent;
 
 const waViews = new Map();
@@ -859,7 +863,7 @@ async function attemptBlackPaneRecovery(accountId, view, trigger, region) {
   // watchdog volta a observar o mesmo frame). A recuperação por reanexação é
   // segura; se ela não resolver, deixe a sessão intacta para os fluxos de
   // erro real (did-fail-load/render-process-gone).
-  const action = decideBlankPaneAction({ blank: true, blankAfterRepaint: recaptured.blank, reloadAllowed: false });
+  const action = decideBlankPaneAction({ blank: true, blankAfterRepaint: recaptured.blank, reloadAllowed: BLACK_PANE_AUTO_RELOAD_ENABLED });
   if (action === 'repainted') {
     logger.info('whatsapp_black_pane_repaint_recovered', { accountId: id, trigger, region });
     return true;
