@@ -1,5 +1,13 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.29] — modo silencioso por perfil
+
+- Adiciona configuração local de modo silencioso por perfil na Inbox unificada.
+- Mantém mensagens, agrupamento, busca e automações funcionando normalmente;
+  apenas o aviso visual de novas mensagens é suprimido para perfis escolhidos.
+- A preferência é armazenada no navegador local do painel e pode ser alterada a
+  qualquer momento.
+
 ## [0.22.28] — segurança e observabilidade da Fase 1
 
 - Adiciona aviso legal obrigatório no primeiro uso, com aceite salvo somente
