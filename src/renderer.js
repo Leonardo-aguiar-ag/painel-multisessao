@@ -718,7 +718,7 @@ function addAccountDialog() {
 }
 function editAccountDialog(account) {
   const tags = Array.isArray(account.tags) ? account.tags.join(', ') : '';
-  openDialog(`<h2>Editar perfil</h2><p>O nome e as etiquetas aparecem na barra lateral, nos atalhos e nos cartões do painel.</p><div class="field"><label for="edit-account-label">Nome do perfil</label><input id="edit-account-label" maxlength="60" value="${esc(account.label)}" autofocus></div><div class="field"><label for="edit-account-tags">Etiquetas</label><input id="edit-account-tags" maxlength="300" value="${esc(tags)}" placeholder="Ex.: Equipe, Leads, Manhã"><div class="field-help">Separe as etiquetas por vírgula.</div></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-account-profile" data-id="${esc(account.id)}">Salvar perfil</button></div>`);
+  openDialog(`<h2>Editar perfil</h2><p>O nome e as etiquetas aparecem na barra lateral, nos atalhos e nos cartões do painel.</p><div class="field"><label for="edit-account-label">Nome do perfil</label><input id="edit-account-label" maxlength="60" value="${esc(account.label)}" autofocus></div><div class="field"><label for="edit-account-tags">Etiquetas</label><input id="edit-account-tags" maxlength="300" value="${esc(tags)}" placeholder="Ex.: Equipe, Leads, Manhã"><div class="field-help">Separe as etiquetas por vírgula.</div></div><div class="field"><label for="edit-account-proxy">Proxy exclusivo (opcional)</label><input id="edit-account-proxy" maxlength="200" value="${esc(account.proxy?.url || '')}" placeholder="socks5://127.0.0.1:1080" autocomplete="off"><div class="field-help">Aceita http, https, socks4 ou socks5. Não inclua usuário e senha; a configuração vale somente para esta sessão.</div></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-account-profile" data-id="${esc(account.id)}">Salvar perfil</button></div>`);
   $('#edit-account-label').focus();
 }
 function browserExtensionsDialog(accountId, extensions) {
@@ -1015,8 +1015,9 @@ document.addEventListener('click', async (event) => {
     if (!account) return;
     const label = $('#edit-account-label')?.value.trim();
     const tags = ($('#edit-account-tags')?.value || '').split(',').map((tag) => tag.trim()).filter(Boolean);
-    const result = await window.panelApi.accounts.updateProfile(id, { label, tags, hiddenInSidebar: Boolean(account.hiddenInSidebar) });
-    if (!result.ok) { showToast(result.reason === 'label_required' ? 'Informe um nome para o perfil.' : 'Não foi possível salvar o perfil.', 'error'); return; }
+    const proxyUrl = $('#edit-account-proxy')?.value.trim() || '';
+    const result = await window.panelApi.accounts.updateProfile(id, { label, tags, proxyUrl, hiddenInSidebar: Boolean(account.hiddenInSidebar) });
+    if (!result.ok) { showToast(result.reason === 'label_required' ? 'Informe um nome para o perfil.' : result.reason === 'invalid_proxy' ? 'Proxy inválido. Use http(s), socks4 ou socks5 sem credenciais.' : 'Não foi possível salvar o perfil.', 'error'); return; }
     state.accounts = result.accounts; closeDialog(); render(); showToast('Perfil atualizado com sucesso.'); return;
   }
   if (action === 'open-account') { await openEmbeddedSession(button.dataset.id); return; }
@@ -1218,6 +1219,12 @@ window.addEventListener('keydown', (event) => {
   if (!account) return;
   event.preventDefault();
   void openEmbeddedSession(account.id);
+});
+window.panelApi.onGlobalShortcut?.(({ key } = {}) => {
+  if (key === 'k') { go('global-search'); return; }
+  if (!/^[1-8]$/.test(String(key))) return;
+  const account = state.accounts[Number(key) - 1];
+  if (account) void openEmbeddedSession(account.id);
 });
 
 async function applyLayoutFromControls() {

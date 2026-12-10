@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, dialog, Menu, Notification, clipboard, Tray, nativeImage, powerSaveBlocker, systemPreferences, shell, screen, nativeTheme } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, dialog, Menu, Notification, clipboard, Tray, nativeImage, powerSaveBlocker, systemPreferences, shell, screen, nativeTheme, globalShortcut } = require('electron');
 const { NsisUpdater } = require('electron-updater');
 const { extractZipSafe } = require('./safe-zip');
 const path = require('node:path');
@@ -655,6 +655,26 @@ function getAccountSession(accountId) {
   } catch (error) { console.warn('Não foi possível configurar o corretor pt-BR:', error.message); }
   return accountSession;
 }
+function normalizeProxySettings(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return { url: '' };
+  try {
+    const parsed = new URL(raw);
+    if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return { url: '' };
+    return { url: `${parsed.protocol}//${parsed.host}` };
+  } catch { return { url: '' }; }
+}
+async function applyAccountProxy(accountId, accountSession) {
+  const account = readAccounts().find((item) => item.id === normalizeId(accountId));
+  const proxy = normalizeProxySettings(account?.proxy?.url);
+  try {
+    await accountSession.setProxy(proxy.url ? { proxyRules: proxy.url, proxyBypassRules: '<local>' } : { mode: 'direct' });
+    return { ok: true, proxy: proxy.url };
+  } catch (error) {
+    logger.warn('session_proxy_apply_failed', { accountId, message: String(error?.message || error).slice(0, 200) });
+    return { ok: false, reason: 'proxy_apply_failed' };
+  }
+}
 function attachSpellcheckContextMenu(webContents) {
   webContents.on('context-menu', (_event, params) => {
     if (!params.isEditable) return;
@@ -1120,6 +1140,8 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
   const account = readAccounts().find((item) => item.id === id);
   if (!account || !mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: 'account_not_found' };
   touchSessionActivity(id);
+  const accountSession = getAccountSession(id);
+  await applyAccountProxy(id, accountSession);
   // Alternar o perfil não deve destruir as outras WebContentsViews. A suspensão
   // automática é responsabilidade do idle/memory guard; fazê-la aqui causava
   // ERR_FAILED (-2) nas sessões que ainda estavam carregando.
@@ -1130,7 +1152,7 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
   if (isNew) {
     view = new WebContentsView({
       webPreferences: {
-        session: getAccountSession(id),
+        session: accountSession,
         spellcheck: true, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
         // Sessões ocultas/minimizadas continuam processando mensagens e notificações.
         backgroundThrottling: false
@@ -1998,9 +2020,18 @@ ipcMain.handle('accounts:update-profile', (_event, accountId, profile = {}) => {
   account.label = label;
   account.tags = tags;
   account.hiddenInSidebar = Boolean(profile.hiddenInSidebar);
+  if (Object.hasOwn(profile, 'proxyUrl')) {
+    const proxy = normalizeProxySettings(profile.proxyUrl);
+    if (String(profile.proxyUrl || '').trim() && !proxy.url) return { ok: false, reason: 'invalid_proxy' };
+    account.proxy = proxy;
+  }
   account.updatedAt = new Date().toISOString();
   try { writeAccounts(accounts); } catch { return { ok: false, reason: 'save_failed' }; }
   refreshTrayMenu();
+  const view = waViews.get(id);
+  if (Object.hasOwn(profile, 'proxyUrl') && view && !view.webContents.isDestroyed()) {
+    void applyAccountProxy(id, view.webContents.session).then(() => { try { view.webContents.reload(); } catch {} });
+  }
   return { ok: true, account, accounts };
 });
 ipcMain.handle('accounts:mark-connected', (_event, accountId, connected) => {
@@ -2457,6 +2488,10 @@ app.whenReady().then(() => {
   viewLayout = readLayout();
   vaultMemory = readVault() || vaultMemory;
   createMainWindow();
+  for (let index = 1; index <= 8; index++) {
+    globalShortcut.register(`CommandOrControl+${index}`, () => mainWindow?.webContents.send('global-shortcut', { key: String(index) }));
+  }
+  globalShortcut.register('CommandOrControl+K', () => mainWindow?.webContents.send('global-shortcut', { key: 'k' }));
   nativeTheme.on('updated', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('system-theme', nativeTheme.shouldUseDarkColors ? 'dark' : 'light'); });
   startMemoryGuard();
   startIdleGuard();
@@ -2487,6 +2522,7 @@ app.on('before-quit', (event) => {
 });
 function cleanupBeforeQuit() {
   forceQuit = true;
+  try { globalShortcut.unregisterAll(); } catch {}
   if(reminderFloaterWindow&&!reminderFloaterWindow.isDestroyed()){disposingReminderFloater=true;reminderFloaterWindow.destroy();reminderFloaterWindow=null;}
   if (powerSaveBlockerId !== null) { try { powerSaveBlocker.stop(powerSaveBlockerId); } catch {} powerSaveBlockerId = null; }
   for (const record of sessionRecoveryAttempts.values()) if (record?.timer) clearTimeout(record.timer);

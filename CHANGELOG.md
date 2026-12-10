@@ -1,5 +1,16 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.27] — proxies por sessão e atalhos globais
+
+- Adiciona configuração de proxy independente por perfil, aceitando somente
+  `http`, `https`, `socks4` e `socks5`, sem credenciais embutidas. A configuração
+  é aplicada à partição persistente da sessão antes do carregamento do WhatsApp.
+- Preserva o proxy sanitizado no backup cifrado sem exportar usuário ou senha.
+- Adiciona atalhos globais `Ctrl/Cmd+1` a `Ctrl/Cmd+8` para alternar perfis e
+  `Ctrl/Cmd+K` para abrir a busca global, mesmo quando o painel não está focado.
+- Mantém o hardening existente: `contextIsolation`, `sandbox`,
+  `nodeIntegration: false`, navegação restrita e CSP sem scripts inline.
+
 ## [0.22.26] — proteção permanente contra reload ao colar links
 
 - Consolida a correção do commit `915b3b3`: o detector de painel preto nunca

@@ -93,5 +93,6 @@ contextBridge.exposeInMainWorld('panelApi', {
   onUpdateEvent: (callback) => subscribe('updates:event', callback),
   onLayoutUpdated: (callback) => subscribe('layout-updated', callback),
   onMemoryGuard: (callback) => subscribe('memory-guard', callback),
+  onGlobalShortcut: (callback) => subscribe('global-shortcut', callback),
   onSystemTheme: (callback) => subscribe('system-theme', callback)
 });

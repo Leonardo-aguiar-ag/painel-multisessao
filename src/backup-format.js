@@ -145,6 +145,15 @@ function cleanMessageStats(value) {
     source: typeof value.source === 'string' ? value.source.slice(0, 120) : 'DOM do WhatsApp Web observado'
   };
 }
+function cleanProxy(value) {
+  const raw = typeof value === 'string' ? value.trim() : typeof value?.url === 'string' ? value.url.trim() : '';
+  if (!raw) return { url: '' };
+  try {
+    const parsed = new URL(raw);
+    if (!['http:', 'https:', 'socks4:', 'socks5:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return { url: '' };
+    return { url: `${parsed.protocol}//${parsed.host}` };
+  } catch { return { url: '' }; }
+}
 
 // ---------------------------------------------------------------------------
 // Cookies (M-03): allowlist de domínios.
@@ -203,6 +212,7 @@ function cleanBackupAccount(record) {
     connected: false,
     tags: cleanStringList(record.tags, 12, 24),
     hiddenInSidebar: Boolean(record.hiddenInSidebar),
+    proxy: cleanProxy(record.proxy),
     mediaSettings: cleanMediaSettings(record.mediaSettings),
     extensions: Array.isArray(record.extensions)
       ? record.extensions.slice(0, 32).filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()).map((item) => ({ id: String(item.id).slice(0, 200), name: String(item.name || '').slice(0, 120) }))
@@ -224,6 +234,7 @@ function mergeBackupAccounts(existing, imported, maxAccounts) {
       match.label = clean.label;
       match.tags = clean.tags;
       match.hiddenInSidebar = clean.hiddenInSidebar;
+      match.proxy = clean.proxy;
       match.mediaSettings = clean.mediaSettings;
       match.extensions = clean.extensions;
       match.messageStats = clean.messageStats;
