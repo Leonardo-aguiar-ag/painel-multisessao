@@ -1,6 +1,6 @@
 {
   "name": "painel-multisessao-wa",
-  "version": "0.22.24",
+  "version": "0.22.25",
   "description": "Painel desktop local para múltiplas sessões WhatsApp, produtividade e integração Google Agenda.",
   "main": "src/main.js",
   "author": "Local Sales Tool",

@@ -227,8 +227,8 @@ test('main reconcilia a superfície da WebContentsView após colar URL longa em 
   assert.ok(main.includes('isLongHttpUrl(clipboardText)'));
   assert.ok(main.includes("window.dispatchEvent(new Event('resize'))"));
   assert.ok(main.includes('view.webContents.capturePage()'));
-  assert.ok(main.includes('whatsapp_long_url_black_frame_reload'));
-  assert.ok(main.includes('await view.webContents.reload()'));
+  assert.ok(main.includes('whatsapp_black_pane_reload_suppressed'));
+  assert.equal(main.includes('await view.webContents.reload()'), false);
 });
 
 // Reprodução do print de 09/12/2026 (0.22.22): a lista de conversas está
@@ -363,7 +363,7 @@ test('decisão da recuperação do painel preto: repintura primeiro, reload só 
   assert.equal(decideBlankPaneAction({ blank: true, blankAfterRepaint: true, reloadAllowed: true }), 'reload');
   assert.equal(decideBlankPaneAction({ blank: true, blankAfterRepaint: true, reloadAllowed: false }), 'exhausted');
 });
-test('main.js verifica o painel preto na carga, ao exibir e por watchdog, com repintura antes do reload', () => {
+test('main.js verifica o painel preto na carga, ao exibir e por watchdog, sem reload destrutivo', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'src/main.js'), 'utf8');
   assert.ok(main.includes('scheduleBlackPaneCheck'), 'main deve agendar a verificação do painel preto');
   assert.ok(main.includes("scheduleBlackPaneCheck(id, view, 'load'"), 'main deve verificar na carga');
@@ -373,12 +373,12 @@ test('main.js verifica o painel preto na carga, ao exibir e por watchdog, com re
   assert.ok(main.includes('startBlackPaneWatchdog(id, view)'), 'main deve iniciar o watchdog ao criar a vista');
   assert.ok(main.includes('shouldCheckBlankPaneAfterUrlPaste(input, clipboardText)'), 'main deve verificar o painel após colar qualquer URL');
   assert.ok(main.includes('isHttpUrl(clipboardText)'), 'main deve cobrir colagem de URL curta pelo menu contextual');
-  assert.ok(main.includes('whatsapp_black_pane_repaint_attempt'), 'main deve tentar repintura leve antes do reload');
+  assert.ok(main.includes('whatsapp_black_pane_repaint_attempt'), 'main deve tentar repintura leve');
   assert.ok(main.includes('whatsapp_black_pane_repaint_recovered'), 'main deve registrar quando a repintura resolve');
-  assert.ok(main.includes('whatsapp_black_pane_reload_exhausted'), 'main deve registrar quando a trava de reload é atingida');
-  assert.ok(main.includes("region: recaptured.region, trigger"), 'o log de reload deve incluir região e gatilho');
+  assert.ok(main.includes('whatsapp_black_pane_reload_suppressed'), 'main deve impedir reload automático do painel preto');
+  assert.ok(!main.includes('whatsapp_long_url_black_frame_reload'), 'painel preto não deve recarregar a página');
+  assert.ok(!main.includes('await view.webContents.reload()'), 'a recuperação visual não deve chamar reload');
   assert.ok(main.includes("verifyWhatsAppPane(accountId, view, 'paste')"), 'o fluxo de paste deve registrar o gatilho paste');
-  assert.ok(main.includes('shouldReloadBlankPane'), 'main deve respeitar a trava de reload');
   assert.ok(main.includes('decideBlankPaneAction'), 'main deve usar a máquina de estados da recuperação');
   assert.ok(main.includes('clearBlackPaneTimers(id)'), 'main deve limpar os timers do painel preto ao suspender/remover');
   assert.ok(main.includes("logs', 'painel.log'"), 'main deve gravar o log em arquivo sob userData');

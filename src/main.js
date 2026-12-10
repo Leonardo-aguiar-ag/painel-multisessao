@@ -12,7 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
-const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, shouldReloadBlankPane, recordBlankPaneReload, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
+const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 // Log em arquivo (além do console): %APPDATA%\<nome-do-app>\logs\painel.log,
 // com rotação de ~1 MB (1 backup). O caminho é resolvido sob demanda porque
@@ -84,10 +84,6 @@ const pasteLayoutTimers = new Map();
 const pasteRefreshTimers = new Map();
 const blackPaneCheckTimers = new Map();
 const blackPaneWatchdogTimers = new Map();
-// Histórico de reloads por painel preto (timestamps), para a trava de
-// shouldReloadBlankPane. Separado de sessionRecoveryAttempts, que é zerado
-// a cada did-finish-load e entraria em loop se fosse o limite.
-const blankPaneReloadHistory = new Map();
 let mainProcessLocked = false;
 let activeAccountId = null;
 let activeAccountIds = [];
@@ -857,22 +853,18 @@ async function attemptBlackPaneRecovery(accountId, view, trigger, region) {
     logger.warn('whatsapp_black_pane_check_failed', { accountId: id, trigger, region, message: String(error?.message || error).slice(0, 200) });
     return false;
   }
-  const history = blankPaneReloadHistory.get(id) || [];
-  const action = decideBlankPaneAction({ blank: true, blankAfterRepaint: recaptured.blank, reloadAllowed: shouldReloadBlankPane(history, Date.now()) });
+  // Um frame preto é um problema de composição da WebContentsView, não uma
+  // falha de navegação. Recarregar a página aqui destrói o estado visual da
+  // conversa, pode repetir a prévia do link e cria um loop de reload (o
+  // watchdog volta a observar o mesmo frame). A recuperação por reanexação é
+  // segura; se ela não resolver, deixe a sessão intacta para os fluxos de
+  // erro real (did-fail-load/render-process-gone).
+  const action = decideBlankPaneAction({ blank: true, blankAfterRepaint: recaptured.blank, reloadAllowed: false });
   if (action === 'repainted') {
     logger.info('whatsapp_black_pane_repaint_recovered', { accountId: id, trigger, region });
     return true;
   }
-  if (action === 'exhausted') {
-    logger.warn('whatsapp_black_pane_reload_exhausted', { accountId: id, trigger, region, reloadsInWindow: history.length });
-    return false;
-  }
-  if (action !== 'reload') return false;
-  const currentUrl = view.webContents.getURL();
-  if (!currentUrl.startsWith(WA_URL)) return false;
-  blankPaneReloadHistory.set(id, recordBlankPaneReload(history, Date.now()));
-  logger.warn('whatsapp_long_url_black_frame_reload', { accountId: id, region: recaptured.region, trigger });
-  await view.webContents.reload();
+  logger.warn('whatsapp_black_pane_reload_suppressed', { accountId: id, region: recaptured.region, trigger, reason: 'compositor_only_recovery' });
   return true;
 }
 // Verifica o painel da vista ativa e, se estiver preto, tenta recuperar
