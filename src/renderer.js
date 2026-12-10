@@ -711,6 +711,11 @@ async function openEmbeddedSession(accountId) {
 }
 function openDialog(markup) { dialogContent.innerHTML = markup; dialog.showModal(); }
 function closeDialog() { if (pendingConfirmation) { const resolve = pendingConfirmation; pendingConfirmation = null; resolve(false); } if (dialog.open) dialog.close(); dialogContent.replaceChildren(); }
+function showFirstUseDisclaimer() {
+  if (readUiPreference('legal-disclaimer-accepted', 'false') === 'true') return;
+  openDialog(`<h2>Aviso importante</h2><p>Este painel usa o WhatsApp Web em sessões isoladas e não é um produto oficial do WhatsApp ou da Meta. O uso deve respeitar os Termos de Serviço, a legislação aplicável e as políticas da sua organização.</p><p>O desenvolvedor não garante disponibilidade da plataforma nem se responsabiliza por bloqueios, perdas de acesso ou mudanças no WhatsApp Web decorrentes do uso indevido, automação proibida ou violação de políticas.</p><label class="checkbox-line"><input id="legal-disclaimer-check" type="checkbox"> Li e entendi o aviso</label><div class="dialog-actions"><button class="btn btn-primary" data-action="accept-disclaimer" disabled>Continuar</button></div>`);
+  $('#legal-disclaimer-check')?.addEventListener('change', (event) => { $('[data-action="accept-disclaimer"]')?.toggleAttribute('disabled', !event.target.checked); });
+}
 function confirmDanger(title, message, label = 'Confirmar ação') { return new Promise((resolve) => { pendingConfirmation = resolve; openDialog(`<h2>${esc(title)}</h2><p>${esc(message)}</p><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-danger" data-action="danger-confirm">${esc(label)}</button></div>`); }); }
 function addAccountDialog() {
   openDialog(`<h2>Adicionar perfil WhatsApp</h2><p>Dê um nome interno para identificar a sessão e, se quiser, organize com etiquetas.</p><div class="field"><label for="new-account-label">Nome do perfil</label><input id="new-account-label" maxlength="60" placeholder="Ex.: Vendas 1" autofocus></div><div class="field"><label for="new-account-tags">Etiquetas</label><input id="new-account-tags" maxlength="300" placeholder="Ex.: Equipe, Leads, Manhã"><div class="field-help">Separe as etiquetas por vírgula.</div></div><div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-account">Adicionar perfil e abrir QR</button></div>`);
@@ -858,6 +863,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'danger-confirm') { const resolve = pendingConfirmation; pendingConfirmation = null; closeDialog(); resolve?.(true); return; }
   if (action === 'close-dialog') { closeDialog(); return; }
   if (action === 'dismiss-onboarding') { onboardingDismissed = true; try { localStorage.setItem('onboarding-dismissed', 'true'); } catch {} render(); return; }
+  if (action === 'accept-disclaimer') { try { localStorage.setItem('legal-disclaimer-accepted', 'true'); } catch {} closeDialog(); showToast('Aviso registrado neste computador.'); return; }
   if (action === 'go-reminders') { go('reminders'); return; }
   if (action === 'customize-dashboard') { const ids = [['profiles','Perfis'],['received','Recebidas'],['sent','Enviadas'],['memory','Memória'],['extensions','Extensões'],['activity','Atividade']]; openDialog(`<h2>Personalizar dashboard</h2><p>Escolha quais indicadores aparecem na Visão geral.</p>${ids.map(([id,label]) => `<label class="checkbox-line"><input type="checkbox" data-dashboard-widget="${id}" ${!state.dashboardHidden.includes(id) ? 'checked' : ''}> ${label}</label>`).join('')}<div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-dashboard">Salvar painel</button></div>`); return; }
   if (action === 'save-dashboard') { state.dashboardHidden = [...document.querySelectorAll('[data-dashboard-widget]:not(:checked)')].map((el) => el.dataset.dashboardWidget); try { localStorage.setItem('dashboard-hidden', JSON.stringify(state.dashboardHidden)); } catch {} closeDialog(); render(); showToast('Dashboard personalizado.'); return; }
@@ -1377,6 +1383,7 @@ async function loadSensitiveData() {
   if (state.vaultState === 'corrupt') showToast('Não consegui descriptografar o cofre; gravações bloqueadas para preservar os dados existentes.', 'error');
   else if (!state.secureStorageAvailable) showToast('Cofre cifrado indisponível: respostas, lembretes e histórico não poderão ser salvos.', 'warn');
   render();
+  showFirstUseDisclaimer();
   rendererReady = true;
   pendingReminderOpens.splice(0).forEach(receiveReminderOpen);
   pendingReminderCommands.splice(0).forEach(receiveReminderCommand);
@@ -1430,7 +1437,7 @@ async function init() {
   });
   window.panelApi.onUnreadOpen((accountId) => { if (appLocked) return; if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
   window.panelApi.onWhatsAppNotification((payload) => { if (appLocked) return; window.productivityTools?.addWhatsAppNotification?.(payload); });
-  window.panelApi.onSessionError((payload) => { if (appLocked) return; showToast(payload.exhausted ? 'A sessão não se recuperou após várias tentativas. Abra o perfil para tentar novamente.' : 'A sessão caiu; recuperação automática iniciada.', 'warn'); });
+  window.panelApi.onSessionError((payload) => { if (appLocked) return; const account = accountName(payload?.accountId); state.diagnostics.unshift({ id: uid(), type: 'session-error', accountId: payload?.accountId || '', title: 'Erro de sessão WhatsApp', detail: payload?.exhausted ? 'Recuperação automática esgotada' : 'Recuperação automática iniciada', at: new Date().toISOString() }); state.diagnostics = state.diagnostics.slice(0, 50); void window.panelApi.vault.save({ diagnostics: state.diagnostics }); showToast(payload.exhausted ? `${account}: recuperação automática esgotada.` : `${account}: recuperação automática iniciada.`, 'warn'); });
   window.panelApi.onUpdateEvent((payload) => { if (appLocked) return; state.updateInfo = { ...payload }; if (state.page === 'settings') render(); });
   window.panelApi.onLayoutUpdated?.((payload) => { if (appLocked || !payload?.layout) return; state.viewLayout = { ...state.viewLayout, ...payload.layout }; renderSessionNav(); renderWorkspaceTools(); });
   window.panelApi.onMemoryGuard?.((payload) => { if (appLocked) return; showToast(`Memória acima do limite (${payload.limitMb} MB); ${payload.suspended} sessão(ões) inativa(s) foram suspensa(s).`, 'warn'); });

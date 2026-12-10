@@ -1,5 +1,17 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.28] — segurança e observabilidade da Fase 1
+
+- Adiciona aviso legal obrigatório no primeiro uso, com aceite salvo somente
+  neste computador.
+- Registra localmente erros de sessão no laboratório de diagnóstico, sem enviar
+  conteúdo de conversas, cookies ou credenciais.
+- Agrupa notificações de novas mensagens por perfil e exibe a quantidade
+  acumulada para reduzir ruído operacional.
+- Adiciona exportação CSV das notificações ativas para relatórios locais.
+- Mantém o backup cifrado, a suspensão de sessões, o hardening do Electron e
+  todos os testes existentes.
+
 ## [0.22.27] — proxies por sessão e atalhos globais
 
 - Adiciona configuração de proxy independente por perfil, aceitando somente
