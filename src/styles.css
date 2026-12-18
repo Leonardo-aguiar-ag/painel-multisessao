@@ -297,3 +297,12 @@ body[data-theme="dark"] .progress-track{background:#303b41}
 .conversation-account-choice[disabled]{opacity:.55;cursor:not-allowed}
 .conversation-badge{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;background:var(--teal,#1c8278);color:#fff;vertical-align:middle}
 .conversation-account-warning{display:block;font-size:12px;color:#b45309;margin-top:2px}
+/* Busca global + respostas rápidas (0.22.33) */
+.chat-search-list{display:grid;gap:8px}
+.chat-search-row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;cursor:pointer}
+.chat-search-copy{display:grid;gap:2px;min-width:0}
+.chat-search-copy small{opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.quick-reply-list{display:grid;gap:8px;margin:12px 0}
+.quick-reply-item{display:block;width:100%;text-align:left}
+.quick-reply-item strong{display:block}
+.quick-reply-item span{display:block;font-size:12px;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

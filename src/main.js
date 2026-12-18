@@ -13,6 +13,7 @@ const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { PROTOCOL: CONVERSATION_PROTOCOL, parseConversationLink, findConversationLink, parseWhatsAppChatLink, conversationUrl } = require('./conversation-link');
 const crmSync = require('./crm-sync');
+const chatTools = require('./chat-tools');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -1401,8 +1402,15 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       const count = parseTitleUnread(title);
       if (count !== null) updateUnreadCount(id, count);
     });
-    view.webContents.on('before-input-event', (_event, input) => {
+    view.webContents.on('before-input-event', (event, input) => {
       touchSessionActivity(id);
+      // Atalhos do painel dentro do WhatsApp: Ctrl+Shift+F busca global,
+      // Ctrl+Shift+R respostas rápidas (o renderer abre a tela/diálogo).
+      if (input.type === 'keyDown' && (input.control || input.meta) && input.shift && ['f', 'r'].includes(String(input.key || '').toLowerCase())) {
+        event.preventDefault();
+        mainWindow?.webContents.send('panel-shortcut', { key: String(input.key).toLowerCase(), accountId: id });
+        return;
+      }
       const clipboardText = readClipboardTextSafely();
       if (shouldSwitchToDesktopOnUrlPaste(input, clipboardText, viewLayout.mode)) {
         // Ajuste de layout só depois da colagem e da prévia.
@@ -1476,6 +1484,61 @@ async function openConversationByPhone(accountId, phoneValue, textValue = '') {
   if (!account) return { ok: false, reason: 'account_not_found' };
   const url = conversationUrl(phone, textValue);
   return { ...(await openWhatsAppView(account.id, url)), phone };
+}
+// Busca global (0.22.33): lê os chats CARREGADOS de cada sessão aberta
+// (lista virtualizada do WhatsApp Web). Sessão não aberta/suspensa não
+// é aberta só para buscar; ela volta em `skippedSessions` para a tela
+// avisar. Somente leitura: nenhum clique/envio nesta etapa.
+async function searchChatsGlobal(query) {
+  const accounts = readAccounts();
+  const sessions = [];
+  const skippedSessions = [];
+  for (const account of accounts) {
+    const view = waViews.get(account.id);
+    if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) {
+      skippedSessions.push(account.label);
+      continue;
+    }
+    try {
+      const chats = await view.webContents.executeJavaScript(chatTools.buildChatListScript());
+      sessions.push({ accountId: account.id, accountLabel: account.label, chats: Array.isArray(chats) ? chats : [] });
+    } catch { skippedSessions.push(account.label); }
+  }
+  return {
+    ok: true,
+    results: chatTools.searchChats(sessions, String(query || '').slice(0, 120)),
+    searchedSessions: sessions.map((item) => item.accountLabel),
+    skippedSessions
+  };
+}
+// Abre o resultado na sessão certa: telefone legível abre pela URL da
+// conversa; contato salvo abre clicando na linha observada na busca.
+async function openChatFromSearch(accountId, name, phoneValue) {
+  const account = readAccounts().find((item) => item.id === normalizeId(accountId));
+  if (!account) return { ok: false, reason: 'account_not_found' };
+  const phone = crmSync.extractPhoneFromText(phoneValue || name || '');
+  if (phone) return openConversationByPhone(account.id, phone);
+  const opened = await openWhatsAppView(account.id);
+  if (!opened.ok) return opened;
+  const view = waViews.get(account.id);
+  if (!view || view.webContents.isDestroyed()) return { ok: false, reason: 'session_not_open' };
+  try {
+    const result = await view.webContents.executeJavaScript(chatTools.buildOpenChatScript(name));
+    return result?.ok ? { ok: true, accountId: account.id } : { ok: false, reason: result?.reason || 'chat_not_loaded' };
+  } catch { return { ok: false, reason: 'open_failed' }; }
+}
+// Resposta rápida: insere o template no campo da conversa aberta da
+// sessão, SEM enviar. Sem conversa aberta, nada é digitado.
+async function insertQuickReply(accountId, text) {
+  const account = readAccounts().find((item) => item.id === normalizeId(accountId));
+  if (!account) return { ok: false, reason: 'account_not_found' };
+  const view = waViews.get(account.id);
+  if (!view || view.webContents.isDestroyed()) return { ok: false, reason: 'session_not_open' };
+  try {
+    const result = await view.webContents.executeJavaScript(chatTools.buildInsertTextScript(text));
+    if (result?.ok) { view.webContents.focus(); return { ok: true, accountId: account.id }; }
+    return { ok: false, reason: result?.reason || 'insert_failed' };
+  } catch { return { ok: false, reason: 'insert_failed' }; }
 }
 async function restoreSavedSessions() {
   if (!appPreferences.restoreSessionsOnLaunch) return { ok: false, reason: 'restore_disabled', restored: [], failed: [] };
@@ -2314,6 +2377,9 @@ ipcMain.handle('accounts:update-media-settings', (_event, accountId, value = {})
 });
 ipcMain.handle('accounts:open', withLockGate((_event, accountId) => openWhatsAppView(accountId)));
 ipcMain.handle('accounts:open-phone', withLockGate((_event, accountId, phone, text) => openConversationByPhone(accountId, phone, text)));
+ipcMain.handle('chats:search', withLockGate((_event, query) => searchChatsGlobal(query)));
+ipcMain.handle('chats:open', withLockGate((_event, accountId, name, phone) => openChatFromSearch(accountId, name, phone)));
+ipcMain.handle('chats:insert-reply', withLockGate((_event, accountId, text) => insertQuickReply(accountId, text)));
 ipcMain.handle('accounts:suspend', withLockGate((_event, accountId) => suspendWhatsAppView(accountId)));
 ipcMain.handle('accounts:hide-all', withLockGate(() => hideAllViews()));
 ipcMain.handle('layout:set-visible', async (_event, ids = []) => {

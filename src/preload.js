@@ -51,6 +51,11 @@ contextBridge.exposeInMainWorld('panelApi', {
     closeActivePopup: () => ipcRenderer.invoke('extensions:close-active-popup'),
     remove: (accountId, extensionId) => ipcRenderer.invoke('extensions:remove', accountId, extensionId)
   },
+  chats: {
+    search: (query) => ipcRenderer.invoke('chats:search', query),
+    open: (accountId, name, phone) => ipcRenderer.invoke('chats:open', accountId, name, phone),
+    insertReply: (accountId, text) => ipcRenderer.invoke('chats:insert-reply', accountId, text)
+  },
   crm: {
     status: () => ipcRenderer.invoke('crm:status'),
     configure: (patch) => ipcRenderer.invoke('crm:configure', patch),
@@ -101,5 +106,6 @@ contextBridge.exposeInMainWorld('panelApi', {
   onLayoutUpdated: (callback) => subscribe('layout-updated', callback),
   onMemoryGuard: (callback) => subscribe('memory-guard', callback),
   onGlobalShortcut: (callback) => subscribe('global-shortcut', callback),
+  onPanelShortcut: (callback) => subscribe('panel-shortcut', callback),
   onSystemTheme: (callback) => subscribe('system-theme', callback)
 });

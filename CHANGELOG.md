@@ -1,5 +1,19 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.33] — Busca global de conversas + respostas rápidas
+
+- Busca global (menu ou Ctrl+Shift+F, também dentro do WhatsApp): procura
+  por nome, telefone, etiqueta ou trecho da última mensagem nos chats
+  carregados de todas as sessões abertas de uma vez; clicar abre a
+  conversa na sessão certa. Sessão não aberta/suspensa é listada como
+  não buscada — a lista do WhatsApp Web é virtualizada, então conversa
+  fora da tela pode não estar carregada.
+- Respostas rápidas (botão na barra superior ou Ctrl+Shift+R, também
+  dentro do WhatsApp; depois 1–4): templates do CRM por etapa — triagem
+  cidade/idades, proposta Smart Up total+parcial com placeholders (sem
+  valor inventado), objeção de preço e fechamento total/parcial. Inserir
+  preenche o campo da conversa aberta da sessão escolhida, sem enviar.
+
 ## [0.22.32] — Painel conectado ao CRM (seletor com status + eventos)
 
 - Seletor "Por qual WhatsApp falar?" com status por cor (verde conectado,

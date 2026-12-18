@@ -11,7 +11,8 @@ const state = {
   preferences: { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, restoreSessionsOnLaunch: true, updateFeed: '', updaterSupported: false }, mediaSystemStatus: { platform: '', microphone: 'unknown', camera: 'unknown' }, memory: null, updateInfo: { state: 'idle' },
   workspaceCollapsed: false, workspaceToolsCollapsed: false, sidebarCollapsed: false, topbarCollapsed: false, visibleAccountIds: [],
   maxAccounts: 32,
-  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }, crmStatus: { enabled: false, url: '', defaultUrl: '', hasSecret: false, queueLength: 0, lastResult: null }
+  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }, crmStatus: { enabled: false, url: '', defaultUrl: '', hasSecret: false, queueLength: 0, lastResult: null },
+  chatSearchQuery: '', chatSearchResults: null, chatSearchMeta: null, chatSearchLoading: false
 };
 let pendingConfirmation = null;
 let rendererReady = false;
@@ -760,9 +761,61 @@ function renderWorkspaceTools() {
   }
 }
 window.addEventListener('resize', () => { if (state.page === 'workspace') renderWorkspaceTools(); });
+// Busca global (0.22.33): procura nos chats carregados de todas as
+// sessões abertas de uma vez; clicar abre na sessão certa.
+async function runChatSearch() {
+  state.chatSearchLoading = true; render();
+  try {
+    const result = await window.panelApi.chats.search(state.chatSearchQuery);
+    state.chatSearchResults = result?.results || [];
+    state.chatSearchMeta = { searched: result?.searchedSessions || [], skipped: result?.skippedSessions || [] };
+  } catch {
+    state.chatSearchResults = [];
+    state.chatSearchMeta = { searched: [], skipped: [] };
+    showToast('Não foi possível buscar nas sessões agora.', 'error');
+  } finally { state.chatSearchLoading = false; render(); }
+}
+function renderGlobalSearch() {
+  const meta = state.chatSearchMeta;
+  const results = state.chatSearchResults;
+  const rows = (results || []).map((item, index) => `<button type="button" class="chat-search-row card" data-action="open-chat-result" data-index="${index}"><span class="chat-search-copy"><strong>${esc(item.name)}${item.unread ? ' <span class="unread-badge">nova</span>' : ''}</strong><small>${esc(item.preview || 'Sem prévia')}</small>${item.labels?.length ? `<span class="account-tags">${item.labels.map((label) => `<span class="tag">${esc(label)}</span>`).join('')}</span>` : ''}</span><span class="tag">${esc(item.accountLabel)}</span></button>`).join('');
+  const metaLine = meta ? `<p class="field-help">Sessões buscadas: ${esc(meta.searched.join(', ') || 'nenhuma aberta')}.${meta.skipped.length ? ` Não buscadas (não abertas/suspensas): ${esc(meta.skipped.join(', '))}. Abra a sessão para ela entrar na busca.` : ''} A lista do WhatsApp Web é virtualizada: conversa fora da tela pode não estar carregada.</p>` : '';
+  return `${heading('TODAS AS SESSÕES', 'Busca global de conversas', 'Procure por nome, telefone, etiqueta ou trecho da última mensagem em todos os WhatsApps abertos. Atalho: Ctrl+Shift+F.', '<button class="btn btn-small" data-action="quick-replies">Respostas rápidas</button>')}
+    <div class="quick-links-toolbar"><label class="quick-link-search"><span>Buscar conversa</span><input id="chat-search-input" type="search" maxlength="120" value="${esc(state.chatSearchQuery)}" placeholder="Ex.: Marilene, 94675, SM1, negociação"></label><button class="btn btn-primary" data-action="run-chat-search" ${state.chatSearchLoading ? 'disabled' : ''}>${state.chatSearchLoading ? 'Buscando…' : 'Buscar em todas'}</button></div>
+    ${metaLine}
+    ${results === null ? '<div class="card empty-state"><strong>Digite e busque, ou busque vazio para listar os chats carregados.</strong></div>' : (rows ? `<div class="chat-search-list">${rows}</div>` : '<div class="card empty-state"><strong>Nenhuma conversa encontrada nos chats carregados.</strong><p>Confira se a sessão está aberta e se a conversa aparece na lista dela.</p></div>')}`;
+}
+// Respostas rápidas (0.22.33): templates do CRM com atalho 1-4; inserir
+// preenche o campo da conversa aberta da sessão escolhida, sem enviar.
+function quickRepliesDialog(accountId = '') {
+  const connected = window.crmSync ? window.crmSync.connectedAccounts(state.accounts, state.sessionStatuses) : state.accounts;
+  const options = (connected.length ? connected : state.accounts);
+  const selected = options.find((account) => account.id === (accountId || state.selectedAccountId)) || options[0];
+  const templates = window.chatTools ? window.chatTools.listTemplates() : [];
+  openDialog(`<h2>Respostas rápidas</h2><p>Templates do CRM por etapa. Inserir preenche o campo da conversa aberta, <strong>sem enviar</strong> — revise os [preencher …] antes de mandar. Atalho: Ctrl+Shift+R, depois 1–4.</p>
+    <div class="field"><label for="quick-reply-account">WhatsApp (sessão com a conversa aberta)</label><select id="quick-reply-account">${options.map((account) => `<option value="${esc(account.id)}" ${selected?.id === account.id ? 'selected' : ''}>${esc(account.label)}</option>`).join('')}</select></div>
+    <div class="field"><label for="quick-reply-name">Nome do cliente (opcional, para a saudação)</label><input id="quick-reply-name" maxlength="60" placeholder="Ex.: Marilene"></div>
+    <div class="quick-reply-list">${templates.map((item) => `<button type="button" class="btn quick-reply-item" data-action="insert-quick-reply" data-template="${esc(item.id)}"><strong>${esc(item.atalho)} · ${esc(item.titulo)}</strong><span>${esc(item.texto.split('\n')[0])}</span></button>`).join('')}</div>
+    <div class="dialog-actions"><button class="btn" data-action="close-dialog">Fechar</button></div>`);
+}
+async function insertQuickReply(templateId) {
+  const accountId = $('#quick-reply-account')?.value || state.selectedAccountId;
+  const name = $('#quick-reply-name')?.value || '';
+  const text = window.chatTools ? window.chatTools.templateText(templateId, { name }) : '';
+  if (!accountId || !text) { showToast('Escolha a sessão e o template.', 'warn'); return; }
+  const result = await window.panelApi.chats.insertReply(accountId, text);
+  if (!result?.ok) {
+    showToast(result?.reason === 'composer_not_found' ? 'Abra a conversa nessa sessão primeiro; nada foi digitado.' : 'Não foi possível inserir o texto nessa sessão.', 'error');
+    return;
+  }
+  closeDialog();
+  state.selectedAccountId = accountId; state.workspaceCollapsed = false;
+  go('workspace');
+  showToast('Texto inserido na conversa, sem enviar. Revise e mande quando estiver pronto.');
+}
 function render() {
   if (appLocked) return;
-  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks };
+  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch };
   const operationsPage = window.operationsTools?.render?.(state.page, state);
   const extraPage = window.salesTools?.render?.(state.page, state);
   const productivityPage = window.productivityTools?.render?.(state.page, state);
@@ -984,6 +1037,18 @@ document.addEventListener('click', async (event) => {
     await openConversationInAccount(button.dataset.id, pendingConversationChoice || {});
     return;
   }
+  if (action === 'run-chat-search') { state.chatSearchQuery = $('#chat-search-input')?.value || ''; await runChatSearch(); return; }
+  if (action === 'open-chat-result') {
+    const item = (state.chatSearchResults || [])[Number(button.dataset.index)];
+    if (!item) return;
+    const result = await window.panelApi.chats.open(item.accountId, item.name, item.name);
+    if (!result?.ok) { showToast('Não consegui abrir essa conversa na sessão; confira se ela continua na lista carregada.', 'error'); return; }
+    state.selectedAccountId = item.accountId; state.workspaceCollapsed = false; go('workspace');
+    showToast(`Conversa aberta em “${item.accountLabel}”. Nenhuma mensagem foi enviada.`);
+    return;
+  }
+  if (action === 'quick-replies') { quickRepliesDialog(button.dataset.id || ''); return; }
+  if (action === 'insert-quick-reply') { await insertQuickReply(button.dataset.template); return; }
   if (action === 'open-phone-dialog') { openPhoneDialog(button.dataset.id); return; }
   if (action === 'open-phone') {
     const accountId = $('#phone-account')?.value, phone = $('#direct-phone')?.value;
@@ -1310,13 +1375,36 @@ document.addEventListener('change', (event) => {
   state.responseProfileFilter = event.target.value || 'all';
   renderResponseItems();
 });
+document.addEventListener('keydown', (event) => {
+  if (event.target?.id === 'chat-search-input' && event.key === 'Enter') {
+    event.preventDefault();
+    state.chatSearchQuery = event.target.value || '';
+    void runChatSearch();
+    return;
+  }
+  // Dentro do diálogo de respostas rápidas, 1-4 insere o template.
+  if (/^[1-4]$/.test(event.key) && document.querySelector('.quick-reply-list') && !(event.target instanceof Element && event.target.closest('input, textarea, select'))) {
+    const item = window.chatTools?.listTemplates().find((template) => template.atalho === event.key);
+    if (item) { event.preventDefault(); void insertQuickReply(item.id); }
+  }
+});
 window.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && ['f', 'r'].includes(event.key.toLowerCase())) {
+    event.preventDefault();
+    if (event.key.toLowerCase() === 'f') { go('global-search'); $('#chat-search-input')?.focus(); }
+    else quickRepliesDialog();
+    return;
+  }
   if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || !/^[1-8]$/.test(event.key)) return;
   if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
   const account = state.accounts[Number(event.key) - 1];
   if (!account) return;
   event.preventDefault();
   void openEmbeddedSession(account.id);
+});
+window.panelApi.onPanelShortcut?.(({ key, accountId } = {}) => {
+  if (key === 'f') { go('global-search'); $('#chat-search-input')?.focus(); }
+  else if (key === 'r') quickRepliesDialog(accountId || '');
 });
 window.panelApi.onGlobalShortcut?.(({ key } = {}) => {
   if (key === 'k') { go('global-search'); return; }
