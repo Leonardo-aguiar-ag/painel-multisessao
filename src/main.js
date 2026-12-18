@@ -36,7 +36,13 @@ function deliverConversationRequest(request) {
 }
 if (!hasSingleInstanceLock) app.quit();
 else {
-  try { app.setAsDefaultProtocolClient(CONVERSATION_PROTOCOL); } catch {}
+  try {
+    // Portable: registra o protocolo apontando para o .exe portable
+    // (PORTABLE_EXECUTABLE_FILE), nao para a copia temporaria extraida.
+    const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (process.platform === 'win32' && portableExe) app.setAsDefaultProtocolClient(CONVERSATION_PROTOCOL, portableExe);
+    else app.setAsDefaultProtocolClient(CONVERSATION_PROTOCOL);
+  } catch {}
   app.on('second-instance', (_event, argv) => {
     const request = findConversationLink(argv);
     if (request) deliverConversationRequest(request);
