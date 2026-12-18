@@ -33,7 +33,10 @@ function parseConversationLink(value) {
   return {
     phone,
     text: cleanText(url.searchParams.get('text') || url.searchParams.get('mensagem') || '', MAX_TEXT),
-    name: cleanText(url.searchParams.get('nome') || url.searchParams.get('name') || '', MAX_NAME).trim()
+    name: cleanText(url.searchParams.get('nome') || url.searchParams.get('name') || '', MAX_NAME).trim(),
+    // &prefer=<numero da sessao>: destaca/ordena a sessao preferida (ultimo
+    // numero usado com o lead) no seletor; invalido vira '' (sem preferencia).
+    prefer: normalizeBrazilPhone(url.searchParams.get('prefer') || url.searchParams.get('preferido') || '') || ''
   };
 }
 
@@ -60,7 +63,7 @@ function parseWhatsAppChatLink(value) {
     phone = normalizeBrazilPhone(url.searchParams.get('phone') || '');
   } else return null;
   if (!phone) return null;
-  return { phone, text: cleanText(url.searchParams.get('text') || '', MAX_TEXT), name: '' };
+  return { phone, text: cleanText(url.searchParams.get('text') || '', MAX_TEXT), name: '', prefer: '' };
 }
 
 function conversationUrl(phone, text) {

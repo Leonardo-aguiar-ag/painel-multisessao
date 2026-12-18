@@ -7,16 +7,18 @@ const { parseConversationLink, findConversationLink, parseWhatsAppChatLink, conv
 test('deep link do CRM traz phone/text/nome normalizados', () => {
   assert.deepEqual(
     parseConversationLink('painel-multisessao://conversa?phone=%2B55%2011%2096477-8885&text=Ol%C3%A1%2C%20tudo%20bem%3F&nome=Sem%20nome'),
-    { phone: '5511964778885', text: 'Olá, tudo bem?', name: 'Sem nome' },
+    { phone: '5511964778885', text: 'Olá, tudo bem?', name: 'Sem nome', prefer: '' },
   );
   assert.equal(parseConversationLink('painel-multisessao://conversa?phone=123'), null);
   assert.equal(parseConversationLink('https://wa.me/5511964778885'), null);
   assert.equal(findConversationLink(['--flag', 'painel-multisessao://conversa?phone=11964778885']).phone, '5511964778885');
   assert.equal(findConversationLink(['--flag']), null);
+  assert.equal(parseConversationLink('painel-multisessao://conversa?phone=11964778885&prefer=%2B55%2011%2093415-2666').prefer, '5511934152666');
+  assert.equal(parseConversationLink('painel-multisessao://conversa?phone=11964778885&prefer=abc').prefer, '');
 });
 
 test('links wa.me/api.whatsapp viram pedido de conversa, grupo não', () => {
-  assert.deepEqual(parseWhatsAppChatLink('https://wa.me/5511964778885?text=oi'), { phone: '5511964778885', text: 'oi', name: '' });
+  assert.deepEqual(parseWhatsAppChatLink('https://wa.me/5511964778885?text=oi'), { phone: '5511964778885', text: 'oi', name: '', prefer: '' });
   assert.equal(parseWhatsAppChatLink('https://api.whatsapp.com/send/?phone=5511964778885&text=oi').phone, '5511964778885');
   assert.equal(parseWhatsAppChatLink('https://chat.whatsapp.com/AbCdEf'), null);
   assert.equal(parseWhatsAppChatLink('https://example.com/send?phone=5511964778885'), null);

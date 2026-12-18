@@ -12,6 +12,7 @@ const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { PROTOCOL: CONVERSATION_PROTOCOL, parseConversationLink, findConversationLink, parseWhatsAppChatLink, conversationUrl } = require('./conversation-link');
+const crmSync = require('./crm-sync');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -102,6 +103,18 @@ const accountMessageStats = new Map();
 const sessionResponseTimes = new Map();
 const pendingSessionStorageSnapshots = new Map();
 const whatsappNotificationFingerprints = new Map();
+// Integração CRM (0.22.32) + modo silencioso espelhado do renderer: o main é
+// quem dispara a notificação do SO, então precisa saber quais perfis estão
+// silenciados (a preferência continua editável na Inbox unificada).
+const mutedNotificationAccountIds = new Set();
+const lastOsNotificationAt = new Map();
+const crmObservedChats = new Map(); // `${accountId}|${phone}` -> estado observado
+const crmSentEventKeys = new Map();
+let crmConfigCache = null;
+let crmQueueCache = null;
+let crmFlushTimer = null;
+let crmFlushing = false;
+let crmLastResult = null;
 const permissionSessions = new WeakSet();
 const browserExtensionCandidates = new Map();
 const browserExtensionDiscoveryCache = new Map();
@@ -458,6 +471,157 @@ function updateMessageStats(accountId, stats) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('session-metrics', { accountId, messageStats: next });
   return next;
 }
+
+// ===== Integração CRM (Painel -> CRM, 0.22.32) =====
+// Config em crm-integration.json; o segredo só existe cifrado via
+// safeStorage (nunca texto puro em disco/log/IPC de leitura). Fila offline
+// em crm-queue.json (eventos, sem segredo), retry com backoff. Desligável:
+// enabled=false não observa nem envia (fila preservada para religar).
+function readCrmConfig() {
+  if (crmConfigCache) return crmConfigCache;
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(dataPath('crm-integration.json'), 'utf8')) || {}; } catch {}
+  crmConfigCache = {
+    enabled: saved.enabled === true,
+    url: crmSync.validateCrmUrl(saved.url).ok ? saved.url : crmSync.DEFAULT_CRM_URL,
+    secretEncrypted: typeof saved.secretEncrypted === 'string' ? saved.secretEncrypted : ''
+  };
+  return crmConfigCache;
+}
+function writeCrmConfig() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const target = dataPath('crm-integration.json'), temp = `${target}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(readCrmConfig(), null, 2), { mode: 0o600 });
+    fs.renameSync(temp, target);
+    return true;
+  } catch { return false; }
+}
+function crmSecret() {
+  const { secretEncrypted } = readCrmConfig();
+  if (!secretEncrypted || !secureStoreAvailable()) return '';
+  try { return safeStorage.decryptString(Buffer.from(secretEncrypted, 'base64')); } catch { return ''; }
+}
+function crmPublicStatus() {
+  const config = readCrmConfig();
+  return {
+    enabled: config.enabled, url: config.url, defaultUrl: crmSync.DEFAULT_CRM_URL,
+    hasSecret: Boolean(config.secretEncrypted), secureStorageAvailable: secureStoreAvailable(),
+    queueLength: readCrmQueue().length, lastResult: crmLastResult
+  };
+}
+function readCrmQueue() {
+  if (crmQueueCache) return crmQueueCache;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(dataPath('crm-queue.json'), 'utf8'));
+    crmQueueCache = Array.isArray(parsed) ? parsed.filter((item) => item && item.event).slice(-crmSync.MAX_QUEUE) : [];
+  } catch { crmQueueCache = []; }
+  return crmQueueCache;
+}
+function writeCrmQueue() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const target = dataPath('crm-queue.json'), temp = `${target}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(readCrmQueue()), { mode: 0o600 });
+    fs.renameSync(temp, target);
+  } catch {}
+}
+async function postCrmPayload(payload) {
+  const config = readCrmConfig();
+  const secret = crmSecret();
+  if (!secret) return { ok: false, reason: 'secret_missing' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(config.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-painel-secret': secret },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    return { ok: response.ok, status: response.status, reason: response.ok ? '' : `http_${response.status}` };
+  } catch (error) {
+    return { ok: false, reason: error?.name === 'AbortError' ? 'timeout' : 'network_error' };
+  } finally { clearTimeout(timer); }
+}
+function scheduleCrmFlush(delayMs = 0) {
+  if (crmFlushTimer) clearTimeout(crmFlushTimer);
+  crmFlushTimer = setTimeout(() => { crmFlushTimer = null; void flushCrmQueue(); }, Math.max(0, delayMs));
+  crmFlushTimer.unref?.();
+}
+async function flushCrmQueue() {
+  if (crmFlushing || !readCrmConfig().enabled) return;
+  const queue = readCrmQueue();
+  if (!queue.length) return;
+  const head = queue[0];
+  const waitMs = (Number(head.nextAttemptAt) || 0) - Date.now();
+  if (waitMs > 0) { scheduleCrmFlush(waitMs); return; }
+  crmFlushing = true;
+  try {
+    const result = await postCrmPayload(head.event);
+    crmLastResult = { ok: result.ok, event: head.event.event, status: result.status || null, reason: result.reason || '', at: new Date().toISOString() };
+    // Log sem segredo, sem preview, sem telefone completo.
+    logger.info('crm_sync_send', { event: head.event.event, ok: result.ok, status: result.status || null, reason: result.reason || '' });
+    crmQueueCache = crmSync.applySendResult(readCrmQueue(), result.ok);
+    writeCrmQueue();
+    if (readCrmQueue().length) scheduleCrmFlush(result.ok ? 250 : crmSync.retryDelayMs(head.attempts));
+  } finally { crmFlushing = false; }
+}
+function enqueueCrmEvent(event) {
+  if (!event || !readCrmConfig().enabled) return false;
+  if (!crmSync.shouldSendEvent(crmSentEventKeys, event)) return false;
+  crmQueueCache = crmSync.enqueueEvent(readCrmQueue(), event);
+  writeCrmQueue();
+  scheduleCrmFlush(0);
+  return true;
+}
+// Observer: roda no poll de health já existente, só com a sessão conectada.
+// Somente leitura do DOM da lista; sem clique/envio/mídia. Telefone e
+// etiqueta ilegíveis simplesmente não geram evento (nada é inventado).
+async function observeChatsForCrm(accountId, view) {
+  if (!readCrmConfig().enabled) return;
+  let chats;
+  try { chats = await view.webContents.executeJavaScript(crmSync.buildWhatsAppObserverScript()); }
+  catch { return; }
+  if (!Array.isArray(chats)) return;
+  const account = readAccounts().find((item) => item.id === accountId);
+  const sessionPhone = crmSync.accountPhone(account) || '';
+  const sessionLabel = account?.label || '';
+  const now = Date.now();
+  for (const chat of chats.slice(0, 40)) {
+    const phone = crmSync.extractPhoneFromText(chat?.name || '');
+    if (!phone) continue; // contato salvo: DOM não expõe o número
+    const labels = crmSync.cleanLabels(chat.labels);
+    const preview = crmSync.truncatePreview(chat.preview);
+    const direction = chat.direction === 'out' ? 'out' : 'unknown';
+    const key = `${accountId}|${phone}`;
+    const previous = crmObservedChats.get(key);
+    const base = { phone, name: phone ? '' : String(chat.name || ''), sessionPhone, sessionLabel, labels, lastMessagePreview: preview, ts: now };
+    if (!previous) {
+      const state = { labelsKey: labels.join('|'), preview, lastDirection: direction, lastOutAt: 0, lastInAt: 0, followupSentFor: 0 };
+      crmObservedChats.set(key, state);
+      // Linha de base: histórico só de conversa já etiquetada (lead do CRM);
+      // não-lida antiga não vira message_new retroativo.
+      if (labels.length) enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'history' }));
+      continue;
+    }
+    const previewChanged = preview && preview !== previous.preview;
+    if (previewChanged && direction === 'out') { previous.lastOutAt = now; previous.lastDirection = 'out'; }
+    if (previewChanged && direction !== 'out' && chat.unread) {
+      previous.lastInAt = now; previous.lastDirection = 'in';
+      enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'message_new' }));
+    }
+    if (labels.join('|') !== previous.labelsKey) {
+      enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'label_status' }));
+    }
+    previous.labelsKey = labels.join('|');
+    if (preview) previous.preview = preview;
+    if (crmSync.shouldEmitFollowup({ labels, lastDirection: previous.lastDirection, lastOutAt: previous.lastOutAt, lastInAt: previous.lastInAt, followupSentFor: previous.followupSentFor, now })) {
+      previous.followupSentFor = previous.lastOutAt;
+      enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'followup_due' }));
+    }
+  }
+}
 function originOf(value) { try { return new URL(value).origin; } catch { return ''; } }
 function openExternalUrl(value) {
   // Link de conversa do WhatsApp (wa.me/api.whatsapp) não sai para o
@@ -545,8 +709,10 @@ function updateUnreadCount(accountId, count) {
   const payload = { accountId, label, count: next };
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('unread-count', payload);
   updateUnreadBadge(); refreshTrayMenu();
-  const shouldNotify = next > previous && (activeAccountId !== accountId || !workspaceVisible || !mainWindow || !mainWindow.isFocused() || mainWindow.isMinimized());
+  const shouldNotify = next > previous && (activeAccountId !== accountId || !workspaceVisible || !mainWindow || !mainWindow.isFocused() || mainWindow.isMinimized())
+    && crmSync.shouldNotifyNewMessage({ muted: mutedNotificationAccountIds.has(accountId), lastNotifiedAt: lastOsNotificationAt.get(accountId) });
   if (shouldNotify && Notification.isSupported()) {
+    lastOsNotificationAt.set(accountId, Date.now());
     const notification = new Notification({ title: `${label} · nova mensagem`, body: next > 1 ? `${next} conversas não lidas` : 'Há uma conversa não lida.' });
     notification.on('click', () => { showMainWindow(); mainWindow?.webContents.send('unread-open', accountId); });
     notification.show();
@@ -573,7 +739,9 @@ async function inspectWhatsAppStatus(accountId, view) {
         whatsappNotificationFingerprints.set(accountId, seen);
         const payload = { id: `whatsapp:${Date.now()}:${crypto.randomUUID()}`, type: 'whatsapp', severity: 'info', title: `${contact} · ${label}`, detail: message, accountId, accountLabel: label, contact, message, createdAt: new Date().toISOString(), read: false, archived: false };
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('whatsapp-notification', payload);
-        if (Notification.isSupported() && (!mainWindow || !mainWindow.isFocused() || mainWindow.isMinimized())) {
+        if (Notification.isSupported() && (!mainWindow || !mainWindow.isFocused() || mainWindow.isMinimized())
+          && crmSync.shouldNotifyNewMessage({ muted: mutedNotificationAccountIds.has(accountId), lastNotifiedAt: lastOsNotificationAt.get(accountId) })) {
+          lastOsNotificationAt.set(accountId, Date.now());
           const notification = new Notification({ title: `${label} · nova mensagem`, body: `${contact}: ${message}` });
           notification.on('click', () => { showMainWindow(); mainWindow?.webContents.send('unread-open', accountId); });
           notification.show();
@@ -581,6 +749,7 @@ async function inspectWhatsAppStatus(accountId, view) {
       }
     }
     const healthState = decideWhatsAppHealth(detected);
+    if (healthState === 'connected') void observeChatsForCrm(accountId, view);
     if (healthState === 'qr') publishSessionStatus(accountId, 'qr', 'QR disponível; escaneie com o WhatsApp do celular', true);
     else if (healthState === 'connected') publishSessionStatus(accountId, 'connected', 'Lista de conversas visível nesta sessão');
     else {
@@ -1976,6 +2145,39 @@ ipcMain.handle('lock:configure', (_event, password) => blockedWhileLocked() || a
 ipcMain.handle('lock:verify', (_event, password) => { const result = appLock.verify(password); if (result.ok) mainProcessLocked = false; return result; });
 ipcMain.handle('app:preferences:load', withLockGate(() => ({ ...appPreferences, platform: process.platform, startupSupported: process.platform === 'win32' && app.isPackaged, updaterSupported: updaterSupported() })));
 ipcMain.handle('app:preferences:update', withLockGate((_event, patch) => updatePreferences(patch && typeof patch === 'object' ? patch : {})));
+ipcMain.handle('crm:status', withLockGate(() => crmPublicStatus()));
+ipcMain.handle('crm:configure', withLockGate((_event, patch = {}) => {
+  const config = readCrmConfig();
+  if (patch.url !== undefined) {
+    const validated = crmSync.validateCrmUrl(patch.url || crmSync.DEFAULT_CRM_URL);
+    if (!validated.ok) return { ok: false, reason: validated.reason };
+    config.url = validated.url;
+  }
+  if (patch.enabled !== undefined) config.enabled = patch.enabled === true;
+  if (typeof patch.secret === 'string' && patch.secret) {
+    if (!secureStoreAvailable()) return { ok: false, reason: 'secure_storage_unavailable' };
+    // Segredo só cifrado via safeStorage; nunca texto puro em disco/log.
+    config.secretEncrypted = safeStorage.encryptString(patch.secret.slice(0, 500)).toString('base64');
+  } else if (patch.secret === null) config.secretEncrypted = '';
+  crmConfigCache = config;
+  if (!writeCrmConfig()) return { ok: false, reason: 'save_failed' };
+  if (config.enabled) scheduleCrmFlush(0);
+  return { ok: true, status: crmPublicStatus() };
+}));
+ipcMain.handle('crm:test', withLockGate(async () => {
+  const result = await postCrmPayload({ event: 'ping', type: 'ping', ts: Date.now() });
+  crmLastResult = { ok: result.ok, event: 'ping', status: result.status || null, reason: result.reason || '', at: new Date().toISOString() };
+  if (result.ok) scheduleCrmFlush(0);
+  return { ...result, status: crmPublicStatus() };
+}));
+ipcMain.handle('notifications:set-muted', withLockGate((_event, accountIds) => {
+  mutedNotificationAccountIds.clear();
+  for (const id of Array.isArray(accountIds) ? accountIds.slice(0, 100) : []) {
+    const clean = normalizeId(String(id || ''));
+    if (clean) mutedNotificationAccountIds.add(clean);
+  }
+  return { ok: true, muted: [...mutedNotificationAccountIds] };
+}));
 ipcMain.handle('media:system-status', () => getSystemMediaAccessStatus());
 ipcMain.handle('theme:set', (_event, value) => { const theme = value === 'dark' || value === 'light' ? value : 'system'; nativeTheme.themeSource = theme; return { ok: true, theme }; });
 ipcMain.handle('app:metrics', () => {

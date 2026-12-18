@@ -288,3 +288,12 @@ body[data-theme="dark"] .progress-track{background:#303b41}
 
 .conversation-account-choice{display:block;width:100%;text-align:left;margin-bottom:8px}
 .conversation-account-detail{display:block;font-size:12px;opacity:.75}
+/* Seletor de sessão (0.22.32): status por cor, preferido/último usado */
+.session-status-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:baseline}
+.session-status-dot.status-green{background:#22c55e}
+.session-status-dot.status-yellow{background:#eab308}
+.session-status-dot.status-red{background:#ef4444}
+.conversation-account-choice.is-highlighted{border-color:var(--teal,#1c8278);box-shadow:0 0 0 1px var(--teal,#1c8278) inset}
+.conversation-account-choice[disabled]{opacity:.55;cursor:not-allowed}
+.conversation-badge{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;background:var(--teal,#1c8278);color:#fff;vertical-align:middle}
+.conversation-account-warning{display:block;font-size:12px;color:#b45309;margin-top:2px}

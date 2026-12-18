@@ -11,7 +11,7 @@ const state = {
   preferences: { closeToTray: true, startWithWindows: false, preventSleep: false, autoSuspendInactive: false, restoreSessionsOnLaunch: true, updateFeed: '', updaterSupported: false }, mediaSystemStatus: { platform: '', microphone: 'unknown', camera: 'unknown' }, memory: null, updateInfo: { state: 'idle' },
   workspaceCollapsed: false, workspaceToolsCollapsed: false, sidebarCollapsed: false, topbarCollapsed: false, visibleAccountIds: [],
   maxAccounts: 32,
-  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }
+  discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }, crmStatus: { enabled: false, url: '', defaultUrl: '', hasSecret: false, queueLength: 0, lastResult: null }
 };
 let pendingConfirmation = null;
 let rendererReady = false;
@@ -421,12 +421,26 @@ function renderGoogleSettings() {
     <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="google-configure">Salvar credenciais</button><button class="btn btn-primary btn-small" data-action="google-connect">${g.connected ? 'Reconectar Google' : 'Conectar Google'}</button>${g.connected ? `<button class="btn btn-small" data-action="google-calendar">Escolher calendário</button><button class="btn btn-danger btn-small" data-action="google-disconnect">Desconectar</button>` : ''}</div>
     <p class="field-help">O primeiro evento criado após a conexão será enviado ao Google Agenda. Cada item guarda o ID do evento para evitar duplicação.</p></section>`;
 }
+
+function renderCrmSettings() {
+  const c = state.crmStatus || {};
+  const last = c.lastResult ? `Último envio: ${c.lastResult.ok ? 'ok' : `falhou (${esc(c.lastResult.reason || c.lastResult.status || 'erro')})`} · ${esc(c.lastResult.event || '')}` : 'Nenhum envio ainda.';
+  return `<section class="card setting-card"><h2>Integração CRM</h2>
+    <p>Envia ao CRM eventos observados nas sessões conectadas (mensagem nova, etiqueta/status, histórico etiquetado e follow-up de 2h30 em Negociação). Somente leitura do WhatsApp Web: nada é enviado ao cliente. O segredo fica cifrado pelo cofre do sistema (safeStorage), nunca em texto puro.</p>
+    <div class="notice ${c.enabled ? 'info' : 'warn'}"><span class="notice-icon">${c.enabled ? '✓' : '!'}</span><div><strong>${c.enabled ? 'Integração ativa' : 'Integração desligada'}</strong> Fila offline: ${Number(c.queueLength) || 0} evento(s). ${last}</div></div>
+    <label class="checkbox-line"><input id="crm-enabled" type="checkbox" ${c.enabled ? 'checked' : ''}> Ativar sincronização com o CRM</label>
+    <div class="field"><label for="crm-url">URL do CRM</label><input id="crm-url" type="url" maxlength="500" value="${esc(c.url || c.defaultUrl || '')}" placeholder="${esc(c.defaultUrl || '')}"></div>
+    <div class="field"><label for="crm-secret">Segredo (x-painel-secret)</label><input id="crm-secret" type="password" maxlength="500" autocomplete="new-password" placeholder="${c.hasSecret ? '•••••••• (salvo; deixe vazio para manter)' : 'Cole o segredo do CRM'}"></div>
+    <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-crm">Salvar integração</button><button class="btn btn-small" data-action="test-crm">Testar conexão</button>${c.hasSecret ? '<button class="btn btn-danger btn-small" data-action="clear-crm-secret">Remover segredo</button>' : ''}</div>
+    <p class="field-help">Limitação do WhatsApp Web: o telefone só é legível quando o contato não está salvo (nome = número) e etiquetas só quando visíveis na lista; nesses casos nada é inventado e o evento não é enviado.</p></section>`;
+}
 function renderSettings() {
   const memory = state.memory ? `${state.memory.totalMb} MB · ${state.memory.processCount} processos` : 'Ainda não medido';
   const updateStatus = ({ idle: 'Feed não verificado', checking: 'Verificando atualizações…', available: `Versão ${state.updateInfo.version || ''} disponível`, none: 'Aplicativo atualizado', downloading: `Baixando atualização: ${state.updateInfo.percent || 0}%`, downloaded: `Versão ${state.updateInfo.version || ''} baixada`, error: `Falha: ${state.updateInfo.message || 'verifique o feed'}` })[state.updateInfo.state] || 'Feed não verificado';
   return `${heading('PREFERÊNCIAS LOCAIS', 'Configurações', 'Aparência e barras podem ser ajustadas pelos controles no topo e na lateral.')}
     ${renderMediaSettings()}
     ${renderGoogleSettings()}
+    ${renderCrmSettings()}
     <section class="card setting-card"><h2>Bloqueio por senha</h2><p>Protege a interface quando o painel abre ou fica sem atividade. A senha nunca é armazenada em texto puro.</p><div class="field"><label for="app-lock-password">Nova senha (mínimo 8 caracteres; vazio desativa)</label><input id="app-lock-password" type="password" maxlength="128" autocomplete="new-password"></div><div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-app-lock">Salvar bloqueio</button><span class="muted">${appLockStatus.configured ? 'Bloqueio configurado' : 'Bloqueio desativado'}</span></div></section>
     <section class="card setting-card"><h2>Tema do sistema</h2><p>Quando nenhum tema manual está salvo, o painel acompanha automaticamente o tema claro/escuro definido no Windows.</p><button class="btn btn-small" data-action="use-system-theme">Usar tema do Windows</button></section>
     <section class="card setting-card"><h2>Cor e intensidade do painel</h2><p>Escolha a cor principal dos botões, destaques e indicadores. A alteração fica salva somente neste computador e também é usada como referência visual dentro da Central WhatsApp.</p><div class="appearance-controls"><label class="color-control"><span>Cor principal</span><input id="accent-color" type="color" value="${esc(state.accentColor)}" aria-label="Escolher cor principal"></label><label class="intensity-control"><span>Intensidade <output id="accent-intensity-value">${state.accentIntensity}%</output></span><input id="accent-intensity" type="range" min="50" max="140" step="5" value="${state.accentIntensity}" aria-label="Ajustar intensidade da cor"></label></div></section>
@@ -509,21 +523,45 @@ function formatPhoneBR(phone) {
   if (national.length === 10) return `(${national.slice(0, 2)}) ${national.slice(2, 6)}-${national.slice(6)}`;
   return String(phone || '');
 }
+function lastUsedConversationAccount() {
+  try { return JSON.parse(localStorage.getItem('conversation-last-account') || '{}') || {}; } catch { return {}; }
+}
+async function openConversationInAccount(accountId, choice) {
+  const result = await window.panelApi.accounts.openPhone(accountId, choice.phone, choice.text || '');
+  if (!result.ok) { showToast(result.reason === 'invalid_phone' ? 'Telefone inválido para abrir a conversa.' : 'Não foi possível abrir a conversa nessa sessão.', 'error'); return false; }
+  const account = state.accounts.find((item) => item.id === accountId);
+  try { localStorage.setItem('conversation-last-account', JSON.stringify({ accountId, phone: window.crmSync?.accountPhone(account) || '' })); } catch {}
+  pendingConversationChoice = null;
+  state.selectedAccountId = accountId; state.workspaceCollapsed = false; closeDialog(); go('workspace');
+  showToast(`Conversa aberta em “${accountName(accountId)}”. Nenhuma mensagem foi enviada.`);
+  return true;
+}
 function openConversationSelector(request = {}) {
   if (appLocked) { pendingConversationRequests.push(request); return; }
   if (!rendererReady) { pendingConversationRequests.push(request); return; }
   if (!state.accounts.length) { showToast('Cadastre um perfil WhatsApp antes de abrir uma conversa.', 'warn'); return; }
-  pendingConversationChoice = { phone: request.phone || '', text: request.text || '', name: request.name || '' };
+  pendingConversationChoice = { phone: request.phone || '', text: request.text || '', name: request.name || '', prefer: request.prefer || '' };
+  const lastUsed = lastUsedConversationAccount();
+  const ordered = window.crmSync.orderAccountsForSelector(state.accounts, state.sessionStatuses, {
+    prefer: pendingConversationChoice.prefer,
+    lastUsedAccountId: lastUsed.accountId || '',
+    lastUsedPhone: lastUsed.phone || ''
+  });
+  const connected = ordered.filter((item) => item.status.enabled);
+  // Só uma sessão conectada: abre direto nela, sem seletor.
+  if (connected.length === 1) { void openConversationInAccount(connected[0].account.id, pendingConversationChoice); return; }
   const destino = pendingConversationChoice.name
     ? `${esc(pendingConversationChoice.name)} · ${esc(formatPhoneBR(pendingConversationChoice.phone))}`
     : esc(formatPhoneBR(pendingConversationChoice.phone));
-  const buttons = state.accounts.map((account) => {
-    const status = state.sessionStatuses[account.id];
-    const detail = status?.detail || (account.connected ? 'Conectado' : 'Sessão ainda não aberta');
-    const selected = account.id === state.selectedAccountId ? ' (atual)' : '';
-    return `<button class="btn conversation-account-choice" data-action="choose-conversation-account" data-id="${esc(account.id)}"><strong>${esc(account.label)}${selected}</strong><span class="conversation-account-detail">${esc(detail)}</span></button>`;
+  const buttons = ordered.map(({ account, status, isPrefer, isLastUsed }) => {
+    const detail = state.sessionStatuses[account.id]?.detail || '';
+    const badges = `${isPrefer ? '<span class="conversation-badge">Preferido (CRM)</span>' : ''}${isLastUsed ? '<span class="conversation-badge">Último usado</span>' : ''}${account.id === state.selectedAccountId ? '<span class="conversation-badge">Atual</span>' : ''}`;
+    const aviso = status.enabled ? '' : '<span class="conversation-account-warning">Não conectada — reconecte esta sessão para falar por ela.</span>';
+    return `<button class="btn conversation-account-choice${isPrefer || isLastUsed ? ' is-highlighted' : ''}" data-action="choose-conversation-account" data-id="${esc(account.id)}" ${status.enabled ? '' : 'disabled'}><strong><span class="session-status-dot status-${status.color}" aria-hidden="true"></span>${esc(account.label)}${badges}</strong><span class="conversation-account-detail">${esc(status.label)}${detail ? ` · ${esc(detail)}` : ''}</span>${aviso}</button>`;
   }).join('');
-  openDialog(`<h2>Por qual WhatsApp falar?</h2><p>Conversa com ${destino}. Escolha a sessão/número que vai entrar em contato; a conversa abre direto nela, sem enviar mensagem automaticamente.</p>${pendingConversationChoice.text ? `<div class="field"><label>Mensagem preparada</label><div class="field-help">${esc(pendingConversationChoice.text)}</div></div>` : ''}${buttons}<div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button></div>`);
+  const noneConnected = connected.length === 0
+    ? '<div class="notice warn"><span class="notice-icon">!</span><div><strong>Nenhuma sessão conectada</strong>Conecte um WhatsApp (QR) na Central WhatsApp e tente de novo.</div></div>' : '';
+  openDialog(`<h2>Por qual WhatsApp falar?</h2><p>Conversa com ${destino}. Escolha a sessão/número que vai entrar em contato; a conversa abre direto nela, sem enviar mensagem automaticamente.</p>${noneConnected}${pendingConversationChoice.text ? `<div class="field"><label>Mensagem preparada</label><div class="field-help">${esc(pendingConversationChoice.text)}</div></div>` : ''}${buttons}<div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button></div>`);
 }
 window.openConversationSelector = openConversationSelector;
 function receiveConversationRequest(request) {
@@ -943,13 +981,8 @@ document.addEventListener('click', async (event) => {
   if (action === 'edit-account') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (account) editAccountDialog(account); return; }
   if (action === 'toggle-account-sidebar') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (!account) return; const result = await window.panelApi.accounts.updateProfile(account.id, { label: account.label, tags: account.tags || [], hiddenInSidebar: !account.hiddenInSidebar }); if (result.ok) { state.accounts = result.accounts; render(); showToast(account.hiddenInSidebar ? `“${account.label}” voltou para a barra lateral.` : `“${account.label}” oculto da barra lateral.`); } return; }
   if (action === 'choose-conversation-account') {
-    const accountId = button.dataset.id;
-    const choice = pendingConversationChoice || {};
-    const result = await window.panelApi.accounts.openPhone(accountId, choice.phone, choice.text || '');
-    if (!result.ok) { showToast(result.reason === 'invalid_phone' ? 'Telefone inválido para abrir a conversa.' : 'Não foi possível abrir a conversa nessa sessão.', 'error'); return; }
-    pendingConversationChoice = null;
-    state.selectedAccountId = accountId; state.workspaceCollapsed = false; closeDialog(); go('workspace');
-    showToast(`Conversa aberta em “${accountName(accountId)}”. Nenhuma mensagem foi enviada.`); return;
+    await openConversationInAccount(button.dataset.id, pendingConversationChoice || {});
+    return;
   }
   if (action === 'open-phone-dialog') { openPhoneDialog(button.dataset.id); return; }
   if (action === 'open-phone') {
@@ -1133,6 +1166,21 @@ document.addEventListener('click', async (event) => {
   if (action === 'unlock-app') { const result = await window.panelApi.lock.verify($('#unlock-password')?.value || ''); if (!result.ok) { if (result.reason === 'locked_out') showToast(`Muitas tentativas incorretas. Aguarde ${Math.ceil((result.retryAfterMs || 0) / 1000)} s e tente novamente.`, 'error'); else if (result.reason === 'app_locked') showToast('O painel está bloqueado.', 'error'); else showToast(`Senha incorreta.${result.attemptsLeft != null ? ` Restam ${result.attemptsLeft} tentativa(s).` : ''}`, 'error'); return; } closeDialog(); resetLockTimer(); showToast('Painel desbloqueado.'); await completeUnlock(); return; }
   if (action === 'save-app-lock') { const result = await window.panelApi.lock.configure($('#app-lock-password')?.value || ''); if (!result.ok) { showToast(result.reason === 'password_too_short' ? 'Use pelo menos 8 caracteres.' : 'Não foi possível configurar o bloqueio.', 'error'); return; } appLockStatus = await window.panelApi.lock.status(); render(); showToast(appLockStatus.configured ? 'Bloqueio por senha ativado.' : 'Bloqueio por senha desativado.'); return; }
   if (action === 'use-system-theme') { try { localStorage.removeItem('panel-theme'); } catch {} state.theme = state.systemTheme || 'light'; applyTheme(state.theme, false); window.panelApi.theme?.set('system'); showToast('Tema automático do Windows ativado.'); return; }
+  if (action === 'save-crm') {
+    const secret = $('#crm-secret')?.value || '';
+    const result = await window.panelApi.crm.configure({ enabled: Boolean($('#crm-enabled')?.checked), url: $('#crm-url')?.value || '', ...(secret ? { secret } : {}) });
+    if (!result.ok) { showToast(result.reason === 'secure_storage_unavailable' ? 'Cofre do sistema indisponível: segredo não salvo.' : 'Não foi possível salvar a integração (confira a URL HTTPS).', 'error'); return; }
+    state.crmStatus = result.status; render(); showToast('Integração CRM salva.'); return;
+  }
+  if (action === 'test-crm') {
+    const result = await window.panelApi.crm.test();
+    state.crmStatus = result.status || state.crmStatus; render();
+    showToast(result.ok ? 'Conexão com o CRM ok.' : `CRM não respondeu ok (${result.reason || result.status || 'erro'}). Confira URL e segredo.`, result.ok ? '' : 'error'); return;
+  }
+  if (action === 'clear-crm-secret') {
+    const result = await window.panelApi.crm.configure({ secret: null, enabled: false });
+    if (result.ok) { state.crmStatus = result.status; render(); showToast('Segredo removido e integração desligada.'); } return;
+  }
   if (action === 'google-configure') { const result = await window.panelApi.google.configure($('#google-client-id')?.value, $('#google-client-secret')?.value); showToast(result.ok ? 'Credenciais Google protegidas e salvas.' : 'Informe o Client ID e o Client Secret.', result.ok ? '' : 'error'); if (result.ok) { state.googleStatus = await window.panelApi.google.status(); render(); } return; }
   if (action === 'google-connect') { const result = await window.panelApi.google.connect(); if (result.ok) showToast('A janela do Google foi aberta. Conclua a autorização para voltar ao painel.'); else showToast(result.reason === 'missing_credentials' ? 'Salve primeiro as credenciais OAuth do Google.' : 'Não foi possível iniciar o login Google.', 'error'); return; }
   if (action === 'google-calendar') { try { const calendars = await window.panelApi.google.calendars(); const text = calendars.map((c, i) => `${i + 1}. ${c.name}`).join('\n'); const answer = prompt(`Escolha o número do calendário:\n${text}`, '1'); const c = calendars[Number(answer) - 1]; if (c) { await window.panelApi.google.selectCalendar(c.id, c.name); state.googleStatus = await window.panelApi.google.status(); render(); showToast(`Calendário “${c.name}” selecionado.`); } } catch { showToast('Não foi possível carregar os calendários Google.', 'error'); } return; }
@@ -1393,11 +1441,11 @@ async function checkDueReminders() {
 async function loadSensitiveData() {
   // Fase 3 (A-02): só roda com o painel desbloqueado. É recarregável: o
   // bloqueio por senha ou por ociosidade limpa o estado e o desbloqueio volta aqui.
-  const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus] = await Promise.all([
+  const [accounts, statuses, vault, appStatus, preferences, unreadCounts, messageStats, mediaSystemStatus, googleStatus, crmStatus] = await Promise.all([
     window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),
-    window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status()
+    window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status(), window.panelApi.crm.status().catch(() => null)
   ]);
-  appLockStatus = await window.panelApi.lock.status(); state.googleStatus = googleStatus || state.googleStatus; state.accounts = accounts; state.selectedAccountId = accounts[0]?.id || ''; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
+  appLockStatus = await window.panelApi.lock.status(); state.googleStatus = googleStatus || state.googleStatus; if (crmStatus) state.crmStatus = crmStatus; state.accounts = accounts; state.selectedAccountId = accounts[0]?.id || ''; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
   state.sessionStatuses = statuses || {}; state.unreadCounts = unreadCounts || {}; state.messageStats = messageStats || {};
   state.mediaSystemStatus = mediaSystemStatus || state.mediaSystemStatus;
   state.maxAccounts = Number(appStatus.maxAccounts) || 32;

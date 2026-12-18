@@ -11,7 +11,11 @@
   let mutedAccounts = loadMutedAccounts();
   let rules = loadRules();
   function loadMutedAccounts() { try { const value = JSON.parse(localStorage.getItem('muted-notification-accounts') || '[]'); return new Set(Array.isArray(value) ? value.filter((id) => typeof id === 'string').slice(0, 100) : []); } catch { return new Set(); } }
-  function saveMutedAccounts() { try { localStorage.setItem('muted-notification-accounts', JSON.stringify([...mutedAccounts])); } catch {} }
+  function saveMutedAccounts() { try { localStorage.setItem('muted-notification-accounts', JSON.stringify([...mutedAccounts])); } catch {} syncMutedAccounts(); }
+  // O main dispara a notificação do SO: espelha o silencioso para ele
+  // respeitar o perfil silenciado também fora da janela do painel.
+  function syncMutedAccounts() { try { void window.panelApi?.notifications?.setMuted?.([...mutedAccounts]); } catch {} }
+  syncMutedAccounts();
   function isAccountMuted(accountId) { return Boolean(accountId && mutedAccounts.has(String(accountId))); }
   function loadRules() { try { const value = JSON.parse(localStorage.getItem('local-automation-rules') || '[]'); return Array.isArray(value) ? value.slice(0, 50) : []; } catch { return []; } }
   function saveRules() { try { localStorage.setItem('local-automation-rules', JSON.stringify(rules)); } catch {} }

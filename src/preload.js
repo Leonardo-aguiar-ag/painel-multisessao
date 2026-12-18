@@ -51,6 +51,12 @@ contextBridge.exposeInMainWorld('panelApi', {
     closeActivePopup: () => ipcRenderer.invoke('extensions:close-active-popup'),
     remove: (accountId, extensionId) => ipcRenderer.invoke('extensions:remove', accountId, extensionId)
   },
+  crm: {
+    status: () => ipcRenderer.invoke('crm:status'),
+    configure: (patch) => ipcRenderer.invoke('crm:configure', patch),
+    test: () => ipcRenderer.invoke('crm:test')
+  },
+  notifications: { setMuted: (accountIds) => ipcRenderer.invoke('notifications:set-muted', accountIds) },
   clipboard: { writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text) },
   vault: {
     load: () => ipcRenderer.invoke('vault:load'),

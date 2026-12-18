@@ -1,5 +1,23 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.32] — Painel conectado ao CRM (seletor com status + eventos)
+
+- Seletor "Por qual WhatsApp falar?" com status por cor (verde conectado,
+  amarelo QR/conectando, vermelho restrito/desconectado); sessão não
+  conectada desabilitada com aviso. `&prefer=<numero>` no deep link destaca/
+  ordena a sessão preferida, o último usado fica destacado e, com só uma
+  sessão conectada, a conversa abre direto sem seletor.
+- Integração CRM em Configurações (desligável): URL padrão do CRM, segredo
+  só cifrado via safeStorage (header `x-painel-secret`), testar conexão,
+  fila offline com retry e dedupe/throttle.
+- Observer somente leitura da lista de conversas (poll de health existente)
+  envia `message_new`, `label_status`, `history` e `followup_due` (2h30 em
+  Negociação, uma vez, só com direção legível). Telefone/etiqueta ilegíveis
+  no DOM não geram evento — nada é inventado (ver `docs/integracao-crm.md`).
+- Notificação de mensagem nova por sessão respeita o modo silencioso do
+  perfil também no sistema operacional, com limite de rajada.
+- Tela preta: proteção contra reload automático sem mudança.
+
 ## [0.22.30] — seletor de sessão ao abrir conversa (CRM → painel)
 
 - Novo deep link `painel-multisessao://conversa?phone=...&text=...&nome=...`:
