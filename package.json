@@ -25,6 +25,11 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0"
   },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  },
   "build": {
     "appId": "br.com.localsales.painelmultisessao",
     "productName": "Painel Multi-sessão",
