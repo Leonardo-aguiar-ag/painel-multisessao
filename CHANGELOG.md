@@ -1,5 +1,21 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.30] — seletor de sessão ao abrir conversa (CRM → painel)
+
+- Novo deep link `painel-multisessao://conversa?phone=...&text=...&nome=...`:
+  o CRM abre o painel já com número e mensagem do lead e o painel mostra
+  **"Por qual WhatsApp falar?"** com todas as sessões/perfis. Ao escolher, a
+  conversa abre direto no WhatsApp Web daquela sessão, com a mensagem
+  preparada e sem enviar nada automaticamente.
+- Botão WhatsApp de um lead dentro do painel também passa pelo seletor de
+  sessão (antes abria direto na sessão selecionada/primeira).
+- Links de conversa `wa.me` e `api.whatsapp.com/send` clicados dentro do
+  painel (sessão, extensão ou link rápido) não saem mais para o navegador/
+  "Abrir app": viram o mesmo seletor de sessão. Convite de grupo
+  (`chat.whatsapp.com`) continua externo.
+- Auditoria: sem issues/PRs abertos no GitHub; tela preta segue com a
+  proteção contra reload automático (sem mudança nesta versão).
+
 ## [0.22.29] — modo silencioso por perfil
 
 - Adiciona configuração local de modo silencioso por perfil na Inbox unificada.

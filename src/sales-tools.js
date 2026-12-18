@@ -567,10 +567,11 @@
     }
     if (action === 'sales-whatsapp') {
       const lead = leads.find((item) => item.id === id); if (!lead?.phone || !state?.accounts?.length) return true;
-      const accountId = state.selectedAccountId || state.accounts[0].id;
-      const result = await window.panelApi.accounts.openPhone(accountId, lead.phone);
-      if (result.ok) { state.selectedAccountId = accountId; state.workspaceCollapsed = false; document.querySelector('[data-page="workspace"]')?.click(); toast('Conversa aberta; nenhuma mensagem foi enviada.'); }
-      else toast('Telefone inválido ou perfil indisponível para abrir a conversa.', 'error');
+      // Nunca abrir direto na sessão selecionada/primeira: o usuário
+      // escolhe qual WhatsApp usar no seletor de sessão.
+      if (typeof window.openConversationSelector === 'function') {
+        window.openConversationSelector({ phone: lead.phone, name: lead.name || '', text: '' });
+      } else toast('Seletor de sessão indisponível; abra pela Central WhatsApp.', 'error');
       return true;
     }
     if (action === 'sales-log-call') { const lead = leads.find((item) => item.id === id); if (lead) openCallDialog(lead); return true; }
