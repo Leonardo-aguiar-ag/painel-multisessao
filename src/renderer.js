@@ -28,6 +28,8 @@ let appLockStatus = { configured: false };
 let appLocked = false;
 let lockIdleTimer = null;
 let pendingReminderOpens = [];
+let pendingConversationRequests = [];
+let pendingConversationChoice = null;
 let reminderView = 'list';
 let onboardingDismissed = false;
 let reminderCalendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1, 12);
@@ -495,6 +497,39 @@ function responseDialog(response = null) {
     <div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button><button class="btn btn-primary" data-action="save-response" data-id="${esc(response?.id || '')}">Salvar resposta</button></div>`);
   $('#response-title').focus();
 }
+
+// Seletor de sessão (18/12/2026): pedido vindo do CRM (deep link
+// painel-multisessao://conversa), de link wa.me/api.whatsapp ou do botão
+// WhatsApp de um lead. Nada abre antes da escolha; a conversa abre direto
+// no WhatsApp Web da sessão escolhida, sem enviar mensagem.
+function formatPhoneBR(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const national = digits.startsWith('55') ? digits.slice(2) : digits;
+  if (national.length === 11) return `(${national.slice(0, 2)}) ${national.slice(2, 7)}-${national.slice(7)}`;
+  if (national.length === 10) return `(${national.slice(0, 2)}) ${national.slice(2, 6)}-${national.slice(6)}`;
+  return String(phone || '');
+}
+function openConversationSelector(request = {}) {
+  if (appLocked) { pendingConversationRequests.push(request); return; }
+  if (!rendererReady) { pendingConversationRequests.push(request); return; }
+  if (!state.accounts.length) { showToast('Cadastre um perfil WhatsApp antes de abrir uma conversa.', 'warn'); return; }
+  pendingConversationChoice = { phone: request.phone || '', text: request.text || '', name: request.name || '' };
+  const destino = pendingConversationChoice.name
+    ? `${esc(pendingConversationChoice.name)} · ${esc(formatPhoneBR(pendingConversationChoice.phone))}`
+    : esc(formatPhoneBR(pendingConversationChoice.phone));
+  const buttons = state.accounts.map((account) => {
+    const status = state.sessionStatuses[account.id];
+    const detail = status?.detail || (account.connected ? 'Conectado' : 'Sessão ainda não aberta');
+    const selected = account.id === state.selectedAccountId ? ' (atual)' : '';
+    return `<button class="btn conversation-account-choice" data-action="choose-conversation-account" data-id="${esc(account.id)}"><strong>${esc(account.label)}${selected}</strong><span class="conversation-account-detail">${esc(detail)}</span></button>`;
+  }).join('');
+  openDialog(`<h2>Por qual WhatsApp falar?</h2><p>Conversa com ${destino}. Escolha a sessão/número que vai entrar em contato; a conversa abre direto nela, sem enviar mensagem automaticamente.</p>${pendingConversationChoice.text ? `<div class="field"><label>Mensagem preparada</label><div class="field-help">${esc(pendingConversationChoice.text)}</div></div>` : ''}${buttons}<div class="dialog-actions"><button class="btn" data-action="close-dialog">Cancelar</button></div>`);
+}
+window.openConversationSelector = openConversationSelector;
+function receiveConversationRequest(request) {
+  if (appLocked || !rendererReady) { pendingConversationRequests.push(request); return; }
+  openConversationSelector(request);
+}
 function openPhoneDialog(defaultAccountId = state.selectedAccountId) {
   if (!state.accounts.length) { showToast('Cadastre um perfil WhatsApp antes de abrir uma conversa.', 'warn'); return; }
   const options = state.accounts.map((account) => `<option value="${esc(account.id)}" ${account.id === defaultAccountId ? 'selected' : ''}>${esc(account.label)}</option>`).join('');
@@ -907,6 +942,15 @@ document.addEventListener('click', async (event) => {
   if (action === 'add-account') { addAccountDialog(); return; }
   if (action === 'edit-account') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (account) editAccountDialog(account); return; }
   if (action === 'toggle-account-sidebar') { const account = state.accounts.find((item) => item.id === button.dataset.id); if (!account) return; const result = await window.panelApi.accounts.updateProfile(account.id, { label: account.label, tags: account.tags || [], hiddenInSidebar: !account.hiddenInSidebar }); if (result.ok) { state.accounts = result.accounts; render(); showToast(account.hiddenInSidebar ? `“${account.label}” voltou para a barra lateral.` : `“${account.label}” oculto da barra lateral.`); } return; }
+  if (action === 'choose-conversation-account') {
+    const accountId = button.dataset.id;
+    const choice = pendingConversationChoice || {};
+    const result = await window.panelApi.accounts.openPhone(accountId, choice.phone, choice.text || '');
+    if (!result.ok) { showToast(result.reason === 'invalid_phone' ? 'Telefone inválido para abrir a conversa.' : 'Não foi possível abrir a conversa nessa sessão.', 'error'); return; }
+    pendingConversationChoice = null;
+    state.selectedAccountId = accountId; state.workspaceCollapsed = false; closeDialog(); go('workspace');
+    showToast(`Conversa aberta em “${accountName(accountId)}”. Nenhuma mensagem foi enviada.`); return;
+  }
   if (action === 'open-phone-dialog') { openPhoneDialog(button.dataset.id); return; }
   if (action === 'open-phone') {
     const accountId = $('#phone-account')?.value, phone = $('#direct-phone')?.value;
@@ -1386,6 +1430,7 @@ async function loadSensitiveData() {
   showFirstUseDisclaimer();
   rendererReady = true;
   pendingReminderOpens.splice(0).forEach(receiveReminderOpen);
+  pendingConversationRequests.splice(0).forEach(receiveConversationRequest);
   pendingReminderCommands.splice(0).forEach(receiveReminderCommand);
   resetLockTimer();
   void window.panelApi.accounts.restoreSaved().then(async () => {
@@ -1469,6 +1514,7 @@ function receiveReminderCommand(payload){
   void handleAction(payload.action,button);
 }
 window.panelApi.onReminderOpen(receiveReminderOpen);
+window.panelApi.onOpenConversationRequest?.(receiveConversationRequest);
 window.panelApi.onReminderCommand(receiveReminderCommand);
 
 init().catch(() => showToast('Falha ao inicializar o painel local.', 'error'));

@@ -11,6 +11,7 @@ const { Worker } = require('node:worker_threads');
 const { createLogger } = require('./logger');
 const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
+const { PROTOCOL: CONVERSATION_PROTOCOL, parseConversationLink, findConversationLink, parseWhatsAppChatLink, conversationUrl } = require('./conversation-link');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -23,8 +24,29 @@ let mainWindow;
 let reminderFloaterWindow = null;
 let reminderFloaterDismissed = false;
 let disposingReminderFloater = false;
+let pendingConversationRequest = findConversationLink(process.argv);
+function deliverConversationRequest(request) {
+  if (!request) return;
+  pendingConversationRequest = request;
+  showMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send('open-conversation-request', request);
+    pendingConversationRequest = null;
+  }
+}
 if (!hasSingleInstanceLock) app.quit();
-else app.on('second-instance', () => showMainWindow());
+else {
+  try { app.setAsDefaultProtocolClient(CONVERSATION_PROTOCOL); } catch {}
+  app.on('second-instance', (_event, argv) => {
+    const request = findConversationLink(argv);
+    if (request) deliverConversationRequest(request);
+    else showMainWindow();
+  });
+  app.on('open-url', (event, url) => {
+    const request = parseConversationLink(url);
+    if (request) { event.preventDefault(); deliverConversationRequest(request); }
+  });
+}
 
 const WA_URL = 'https://web.whatsapp.com/';
 const OFFICIAL_SITE_URLS = Object.freeze({
@@ -432,6 +454,10 @@ function updateMessageStats(accountId, stats) {
 }
 function originOf(value) { try { return new URL(value).origin; } catch { return ''; } }
 function openExternalUrl(value) {
+  // Link de conversa do WhatsApp (wa.me/api.whatsapp) não sai para o
+  // navegador/app externo: vira seletor de sessão dentro do painel.
+  const chat = parseWhatsAppChatLink(value);
+  if (chat) { deliverConversationRequest(chat); return true; }
   try {
     const target = new URL(String(value || ''));
     if (!['http:', 'https:'].includes(target.protocol)) return false;
@@ -1268,12 +1294,12 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
   if (display) scheduleBlackPaneCheck(id, view, 'visible', BLACK_PANE_VISIBLE_CHECK_DELAY_MS);
   return { ok: true, accountId: id, userAgentVersion: chromeVersion, viewMode: viewLayout.mode };
 }
-async function openConversationByPhone(accountId, phoneValue) {
+async function openConversationByPhone(accountId, phoneValue, textValue = '') {
   const phone = normalizeBrazilPhone(phoneValue);
   if (!phone) return { ok: false, reason: 'invalid_phone' };
   const account = readAccounts().find((item) => item.id === normalizeId(accountId));
   if (!account) return { ok: false, reason: 'account_not_found' };
-  const url = `${WA_URL}send?phone=${encodeURIComponent(phone)}`;
+  const url = conversationUrl(phone, textValue);
   return { ...(await openWhatsAppView(account.id, url)), phone };
 }
 async function restoreSavedSessions() {
@@ -1564,13 +1590,13 @@ async function openExtensionPopup(accountId, extensionId) {
     popupView.webContents.setUserAgent(waUserAgent);
     attachSpellcheckContextMenu(popupView.webContents);
     popupView.webContents.setWindowOpenHandler(({ url: target }) => {
-      if (target.startsWith('https://')) shell.openExternal(target);
+      openExternalUrl(target);
       return { action: 'deny' };
     });
     popupView.webContents.on('will-navigate', (event, target) => {
       if (!allowedNavigation(target, id)) {
         event.preventDefault();
-        if (target.startsWith('https://')) shell.openExternal(target);
+        openExternalUrl(target);
       }
     });
     mainWindow.contentView.addChildView(popupView);
@@ -1901,6 +1927,12 @@ function createMainWindow() {
   mainWindow.setMenu(null);
   mainWindow.setMenuBarVisibility(false);
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (pendingConversationRequest && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('open-conversation-request', pendingConversationRequest);
+      pendingConversationRequest = null;
+    }
+  });
   mainWindow.once('ready-to-show', () => { mainWindow.show(); updateUnreadBadge(); });
   mainWindow.on('resize', updateViewBounds);
   mainWindow.on('close', (event) => {
@@ -2073,7 +2105,7 @@ ipcMain.handle('accounts:update-media-settings', (_event, accountId, value = {})
   return { ok: true, accounts: readAccounts(), reloaded, reloadFailed };
 });
 ipcMain.handle('accounts:open', withLockGate((_event, accountId) => openWhatsAppView(accountId)));
-ipcMain.handle('accounts:open-phone', withLockGate((_event, accountId, phone) => openConversationByPhone(accountId, phone)));
+ipcMain.handle('accounts:open-phone', withLockGate((_event, accountId, phone, text) => openConversationByPhone(accountId, phone, text)));
 ipcMain.handle('accounts:suspend', withLockGate((_event, accountId) => suspendWhatsAppView(accountId)));
 ipcMain.handle('accounts:hide-all', withLockGate(() => hideAllViews()));
 ipcMain.handle('layout:set-visible', async (_event, ids = []) => {
@@ -2207,7 +2239,7 @@ ipcMain.handle('tools:lookup-cep', withLockGate(async (_event, value) => {
   } catch { return { ok: false, reason: 'service_unavailable' }; }
 }));
 ipcMain.handle('tools:open-url', withLockGate(async (_event, value) => {
-  try { const target = new URL(String(value || '')); if (!['http:', 'https:'].includes(target.protocol)) return { ok: false, reason: 'invalid_url' }; await shell.openExternal(target.toString()); return { ok: true }; } catch { return { ok: false, reason: 'invalid_url' }; }
+  const chat = parseWhatsAppChatLink(value); if (chat) { deliverConversationRequest(chat); return { ok: true, conversationSelector: true }; } try { const target = new URL(String(value || '')); if (!['http:', 'https:'].includes(target.protocol)) return { ok: false, reason: 'invalid_url' }; await shell.openExternal(target.toString()); return { ok: true }; } catch { return { ok: false, reason: 'invalid_url' }; }
 }));
 ipcMain.handle('tools:open-official-site', withLockGate(async (_event, siteId) => {
   if (typeof siteId !== 'string' || !Object.hasOwn(OFFICIAL_SITE_URLS, siteId)) return { ok: false, reason: 'invalid_site' };

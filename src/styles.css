@@ -285,3 +285,6 @@ body[data-theme="dark"] .progress-track{background:#303b41}
 @media (max-width:1500px){.topbar.workspace-active .workspace-columns{display:none}}
 @media (max-width:1350px){.topbar.workspace-active .drag-control{display:none}}
 @media (max-width:1200px){.topbar.workspace-active .extension-select,.topbar.workspace-active [data-action="launch-extension"]{display:none}}
+
+.conversation-account-choice{display:block;width:100%;text-align:left;margin-bottom:8px}
+.conversation-account-detail{display:block;font-size:12px;opacity:.75}

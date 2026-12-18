@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('panelApi', {
     markConnected: (id, connected) => ipcRenderer.invoke('accounts:mark-connected', id, connected),
     updateMediaSettings: (id, settings) => ipcRenderer.invoke('accounts:update-media-settings', id, settings),
     open: (id) => ipcRenderer.invoke('accounts:open', id),
-    openPhone: (id, phone) => ipcRenderer.invoke('accounts:open-phone', id, phone),
+    openPhone: (id, phone, text) => ipcRenderer.invoke('accounts:open-phone', id, phone, text),
     suspend: (id) => ipcRenderer.invoke('accounts:suspend', id),
     hideAll: () => ipcRenderer.invoke('accounts:hide-all'),
     remove: (id) => ipcRenderer.invoke('accounts:remove', id)
@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('panelApi', {
   onUnreadOpen: (callback) => subscribe('unread-open', callback),
   onWhatsAppNotification: (callback) => subscribe('whatsapp-notification', callback),
   onReminderOpen: (callback) => subscribe('reminder-open', callback),
+  onOpenConversationRequest: (callback) => subscribe('open-conversation-request', callback),
   onReminderCommand: (callback) => subscribe('reminder-command', callback),
   onUpdateEvent: (callback) => subscribe('updates:event', callback),
   onLayoutUpdated: (callback) => subscribe('layout-updated', callback),
