@@ -59,7 +59,15 @@ contextBridge.exposeInMainWorld('panelApi', {
   crm: {
     status: () => ipcRenderer.invoke('crm:status'),
     configure: (patch) => ipcRenderer.invoke('crm:configure', patch),
-    test: () => ipcRenderer.invoke('crm:test')
+    test: () => ipcRenderer.invoke('crm:test'),
+    // Aba CRM (0.22.34): o main valida, busca com o segredo e devolve só a
+    // resposta sanitizada. Nenhum método aqui recebe ou expõe o segredo.
+    buscar: (q) => ipcRenderer.invoke('crm:panel', 'buscar', { q }),
+    ficha: (input) => ipcRenderer.invoke('crm:panel', 'ficha', input || {}),
+    atualizarStatus: (input) => ipcRenderer.invoke('crm:panel', 'status', input || {}),
+    adicionarNota: (input) => ipcRenderer.invoke('crm:panel', 'nota', input || {}),
+    criarTarefa: (input) => ipcRenderer.invoke('crm:panel', 'tarefa', input || {}),
+    criarLead: (input) => ipcRenderer.invoke('crm:panel', 'criar', input || {})
   },
   notifications: { setMuted: (accountIds) => ipcRenderer.invoke('notifications:set-muted', accountIds) },
   clipboard: { writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text) },
@@ -101,6 +109,7 @@ contextBridge.exposeInMainWorld('panelApi', {
   onWhatsAppNotification: (callback) => subscribe('whatsapp-notification', callback),
   onReminderOpen: (callback) => subscribe('reminder-open', callback),
   onOpenConversationRequest: (callback) => subscribe('open-conversation-request', callback),
+  onCrmConversationContext: (callback) => subscribe('crm-conversation-context', callback),
   onReminderCommand: (callback) => subscribe('reminder-command', callback),
   onUpdateEvent: (callback) => subscribe('updates:event', callback),
   onLayoutUpdated: (callback) => subscribe('layout-updated', callback),

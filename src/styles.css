@@ -306,3 +306,18 @@ body[data-theme="dark"] .progress-track{background:#303b41}
 .quick-reply-item{display:block;width:100%;text-align:left}
 .quick-reply-item strong{display:block}
 .quick-reply-item span{display:block;font-size:12px;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Aba CRM (0.22.34): busca/ficha lado a lado, usando as variáveis do tema */
+.crm-panel-grid{display:grid;grid-template-columns:minmax(340px,.9fr) minmax(380px,1.1fr);gap:16px;align-items:start}
+.crm-panel-col{display:grid;gap:0;min-width:0}
+.crm-panel-single{margin-top:16px;max-width:720px}
+.crm-results{margin-top:12px}
+.crm-ficha-resumo{display:grid;gap:0;margin:12px 0}
+.crm-ficha-row{display:grid;grid-template-columns:150px 1fr;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}
+.crm-ficha-row span{color:var(--muted)}
+.crm-ficha-row strong{font-weight:600;overflow-wrap:anywhere;white-space:pre-wrap}
+.crm-subtitle{margin:20px 0 4px;font-size:13px}
+.crm-history{display:grid;gap:8px;margin:10px 0;max-height:320px;overflow:auto}
+.crm-history-item{border:1px solid var(--line);border-radius:9px;padding:10px 12px;background:var(--bg)}
+.crm-history-item small{color:var(--muted);font-size:10px}
+.crm-history-item p{margin:5px 0 0;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+@media(max-width:1100px){.crm-panel-grid{grid-template-columns:1fr}.crm-ficha-row{grid-template-columns:120px 1fr}}

@@ -3,7 +3,7 @@ const content = $('#page-content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
 const appShell = $('.app-shell');
-const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
+const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', crm: 'CRM', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
 const state = {
   page: 'overview', accounts: [], selectedAccountId: '', focusMode: false, responseProfileFilter: 'all',
   viewLayout: { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3 },
@@ -12,7 +12,14 @@ const state = {
   workspaceCollapsed: false, workspaceToolsCollapsed: false, sidebarCollapsed: false, topbarCollapsed: false, visibleAccountIds: [],
   maxAccounts: 32,
   discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }, crmStatus: { enabled: false, url: '', defaultUrl: '', hasSecret: false, queueLength: 0, lastResult: null },
-  chatSearchQuery: '', chatSearchResults: null, chatSearchMeta: null, chatSearchLoading: false
+  chatSearchQuery: '', chatSearchResults: null, chatSearchMeta: null, chatSearchLoading: false,
+  // Aba CRM (0.22.34): busca/ficha/contexto da conversa. Rascunhos ficam no
+  // estado para um re-render (ex.: mensagem nova) não apagar o que foi digitado.
+  crmPanel: {
+    query: '', searching: false, results: null, ficha: null, fichaLoading: false,
+    busy: false, context: null,
+    drafts: { status: '', motivo: '', nota: '', tarefaTitulo: '', tarefaData: '', cadNome: '', cadTelefone: '', cadCidade: '', cadCampanha: '' }
+  }
 };
 let pendingConfirmation = null;
 let rendererReady = false;
@@ -433,7 +440,7 @@ function renderCrmSettings() {
     <div class="field"><label for="crm-url">URL do CRM</label><input id="crm-url" type="url" maxlength="500" value="${esc(c.url || c.defaultUrl || '')}" placeholder="${esc(c.defaultUrl || '')}"></div>
     <div class="field"><label for="crm-secret">Segredo (x-painel-secret)</label><input id="crm-secret" type="password" maxlength="500" autocomplete="new-password" placeholder="${c.hasSecret ? '•••••••• (salvo; deixe vazio para manter)' : 'Cole o segredo do CRM'}"></div>
     <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="save-crm">Salvar integração</button><button class="btn btn-small" data-action="test-crm">Testar conexão</button>${c.hasSecret ? '<button class="btn btn-danger btn-small" data-action="clear-crm-secret">Remover segredo</button>' : ''}</div>
-    <p class="field-help">Limitação do WhatsApp Web: o telefone só é legível quando o contato não está salvo (nome = número) e etiquetas só quando visíveis na lista; nesses casos nada é inventado e o evento não é enviado.</p></section>`;
+    <p class="field-help">A aba <strong>CRM</strong> usa este mesmo segredo (busca, ficha, status, nota, tarefa e cadastro rápido em /api/painel-crm na mesma origem da URL acima) e exige a integração ativada. Limitação do WhatsApp Web: o telefone só é legível quando o contato não está salvo (nome = número) e etiquetas só quando visíveis na lista; nesses casos nada é inventado e o evento não é enviado.</p></section>`;
 }
 function renderSettings() {
   const memory = state.memory ? `${state.memory.totalMb} MB · ${state.memory.processCount} processos` : 'Ainda não medido';
@@ -535,6 +542,8 @@ async function openConversationInAccount(accountId, choice) {
   pendingConversationChoice = null;
   state.selectedAccountId = accountId; state.workspaceCollapsed = false; closeDialog(); go('workspace');
   showToast(`Conversa aberta em “${accountName(accountId)}”. Nenhuma mensagem foi enviada.`);
+  // Aba CRM: casa o telefone aberto com a ficha (mostra na aba + toast).
+  void matchCrmContext({ source: 'open', accountId, phone: choice.phone, name: choice.name || '' }, { announceMissing: true });
   return true;
 }
 function openConversationSelector(request = {}) {
@@ -785,6 +794,206 @@ function renderGlobalSearch() {
     ${metaLine}
     ${results === null ? '<div class="card empty-state"><strong>Digite e busque, ou busque vazio para listar os chats carregados.</strong></div>' : (rows ? `<div class="chat-search-list">${rows}</div>` : '<div class="card empty-state"><strong>Nenhuma conversa encontrada nos chats carregados.</strong><p>Confira se a sessão está aberta e se a conversa aparece na lista dela.</p></div>')}`;
 }
+// Aba CRM (0.22.34): busca nome/telefone, ficha resumida editável (status,
+// nota/histórico, próxima ação/tarefa), cadastro rápido de lead e casamento
+// da conversa/mensagem nova com a ficha quando o telefone é legível.
+// O segredo nunca passa por aqui: window.panelApi.crm chama o main, que
+// valida (crm-panel.js), busca com x-painel-secret e devolve só o sanitizado.
+function crmPanelReady() {
+  return Boolean(state.crmStatus?.hasSecret && state.crmStatus?.enabled);
+}
+function captureCrmDrafts() {
+  const panel = state.crmPanel;
+  const fields = {
+    '#crm-search-input': 'query', '#crm-ficha-status': 'status', '#crm-ficha-motivo': 'motivo',
+    '#crm-ficha-nota': 'nota', '#crm-tarefa-titulo': 'tarefaTitulo', '#crm-tarefa-data': 'tarefaData',
+    '#crm-cad-nome': 'cadNome', '#crm-cad-telefone': 'cadTelefone',
+    '#crm-cad-cidade': 'cadCidade', '#crm-cad-campanha': 'cadCampanha'
+  };
+  for (const [selector, key] of Object.entries(fields)) {
+    const element = $(selector);
+    if (!element) continue;
+    if (key === 'query') panel.query = element.value;
+    else panel.drafts[key] = element.value;
+  }
+}
+function setSelectedCrmFicha(ficha) {
+  const panel = state.crmPanel;
+  const same = ficha && panel.ficha && panel.ficha.id === ficha.id && panel.ficha.tipo === ficha.tipo;
+  panel.ficha = ficha || null;
+  if (ficha && !same) {
+    panel.drafts.status = ficha.status || '';
+    panel.drafts.motivo = ''; panel.drafts.nota = '';
+    panel.drafts.tarefaTitulo = ''; panel.drafts.tarefaData = '';
+  } else if (ficha) panel.drafts.status = ficha.status || panel.drafts.status;
+  if (ficha && panel.context?.ficha && panel.context.ficha.id === ficha.id) panel.context.ficha = ficha;
+}
+async function refreshCrmStatus() {
+  try { state.crmStatus = await window.panelApi.crm.status(); } catch {}
+}
+function crmFailToast(result) {
+  showToast(window.crmPanel.errorMessage(result?.reason), 'error');
+  if (['secret_missing', 'integration_disabled', 'unauthorized'].includes(result?.reason)) {
+    void refreshCrmStatus().then(() => { if (state.page === 'crm') render(); });
+  }
+}
+async function runCrmSearch(queryOverride) {
+  captureCrmDrafts();
+  if (typeof queryOverride === 'string') state.crmPanel.query = queryOverride;
+  const built = window.crmPanel.buildBuscarPayload({ q: state.crmPanel.query });
+  if (!built.ok) { showToast(window.crmPanel.errorMessage(built.reason), 'warn'); return; }
+  state.crmPanel.searching = true; render();
+  const result = await window.panelApi.crm.buscar(built.payload.q).catch(() => null);
+  state.crmPanel.searching = false;
+  if (result?.ok) state.crmPanel.results = result.resultados || [];
+  else { state.crmPanel.results = []; crmFailToast(result); }
+  render();
+  const input = $('#crm-search-input');
+  if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+}
+async function loadCrmFicha(input, options = {}) {
+  captureCrmDrafts();
+  state.crmPanel.fichaLoading = true;
+  if (state.page === 'crm') render();
+  const result = await window.panelApi.crm.ficha(input).catch(() => null);
+  state.crmPanel.fichaLoading = false;
+  if (result?.ok) {
+    setSelectedCrmFicha(result.ficha);
+    if (!result.ficha && options.announceMissing) showToast('Ficha não encontrada no CRM.', 'warn');
+  } else crmFailToast(result);
+  if (state.page === 'crm') { captureCrmDrafts(); render(); }
+  return result;
+}
+// Casamento conversa/mensagem nova <-> CRM. Telefone legível busca a ficha;
+// contato salvo (só nome) vira estado explícito de busca manual — o painel
+// nunca inventa número. Mensagem nova não troca a ficha em edição; abrir a
+// conversa mostra a ficha casada na aba CRM e avisa em toast.
+async function matchCrmContext(payload = {}, options = {}) {
+  if (appLocked || !window.crmPanel) return;
+  const match = window.crmPanel.matchPhoneContext(payload);
+  const panel = state.crmPanel;
+  const previous = panel.context;
+  if (!match.legivel) {
+    panel.context = { ...match, source: payload.source || '', accountId: payload.accountId || '', ficha: null, loading: false, at: Date.now() };
+    if (state.page === 'crm') { captureCrmDrafts(); render(); }
+    return;
+  }
+  if (payload.source === 'message_new' && previous?.legivel && previous.phone === match.phone
+    && previous.ficha && Date.now() - previous.at < 60000) return;
+  const context = { ...match, source: payload.source || '', accountId: payload.accountId || '', ficha: null, loading: false, at: Date.now() };
+  panel.context = context;
+  if (!crmPanelReady()) {
+    context.unavailable = true;
+    if (state.page === 'crm') { captureCrmDrafts(); render(); }
+    return;
+  }
+  context.loading = true;
+  if (state.page === 'crm') { captureCrmDrafts(); render(); }
+  const result = await window.panelApi.crm.ficha({ phone: match.phone }).catch(() => null);
+  context.loading = false;
+  if (result?.ok) {
+    context.ficha = result.ficha;
+    if (result.ficha) {
+      if (payload.source !== 'message_new') setSelectedCrmFicha(result.ficha);
+      showToast(`CRM: ${result.ficha.nome || formatPhoneBR(match.phone)} · ${result.ficha.status || 'sem status'} — ficha na aba CRM.`);
+    } else if (options.announceMissing) {
+      showToast(`CRM: ${formatPhoneBR(match.phone)} não encontrado. Se for lead novo, cadastre na aba CRM.`, 'warn');
+    }
+  }
+  if (state.page === 'crm') { captureCrmDrafts(); render(); }
+}
+function renderCrmContextCard() {
+  const context = state.crmPanel.context;
+  if (!context) {
+    return `<section class="card setting-card"><h2>Conversa atual</h2><p>Ao abrir uma conversa ou chegar mensagem nova com telefone legível (contato não salvo), a ficha do CRM aparece aqui automaticamente.</p></section>`;
+  }
+  const origem = context.source === 'message_new' ? 'Mensagem nova' : 'Conversa aberta';
+  if (!context.legivel) {
+    return `<section class="card setting-card"><h2>${origem}${context.nome ? `: ${esc(context.nome)}` : ''}</h2>
+      <div class="notice warn"><span class="notice-icon">!</span><div><strong>Sem telefone legível</strong>Contato salvo mostra só o nome no WhatsApp Web, então não dá para casar com o CRM automaticamente. Busque manualmente pelo nome ou telefone.</div></div>
+      ${context.nome ? '<button class="btn btn-small" data-action="crm-context-buscar-nome">Buscar esse nome no CRM</button>' : ''}</section>`;
+  }
+  if (context.loading) return `<section class="card setting-card"><h2>${origem}: ${esc(formatPhoneBR(context.phone))}</h2><p>Buscando a ficha no CRM…</p></section>`;
+  if (context.unavailable) return `<section class="card setting-card"><h2>${origem}: ${esc(formatPhoneBR(context.phone))}</h2><p>Telefone legível, mas a integração CRM está sem segredo ou desligada — configure em Configurações → Integração CRM para casar com a ficha.</p></section>`;
+  if (context.ficha) {
+    const ficha = context.ficha;
+    return `<section class="card setting-card"><h2>${origem}: ${esc(ficha.nome || formatPhoneBR(context.phone))}</h2>
+      <p>${esc(formatPhoneBR(context.phone))} · ${esc(ficha.status || 'sem status')}${ficha.codigo ? ` · ${esc(ficha.codigo)}` : ''}${window.crmPanel.cidadeUf(ficha) ? ` · ${esc(window.crmPanel.cidadeUf(ficha))}` : ''}</p>
+      <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="crm-context-ficha">Ver ficha</button></div></section>`;
+  }
+  return `<section class="card setting-card"><h2>${origem}: ${esc(formatPhoneBR(context.phone))}</h2>
+    <p>Telefone legível, mas não encontrado no CRM.</p>
+    <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-context-cadastrar">Cadastrar como lead</button></div></section>`;
+}
+function renderCrmFichaCard() {
+  const panel = state.crmPanel;
+  const ficha = panel.ficha;
+  if (panel.fichaLoading) return '<section class="card setting-card"><h2>Ficha do CRM</h2><p>Carregando ficha…</p></section>';
+  if (!ficha) return '<section class="card setting-card"><h2>Ficha do CRM</h2><p>Busque por nome/telefone e clique num resultado, ou abra uma conversa com telefone legível.</p></section>';
+  const drafts = panel.drafts;
+  const resumo = window.crmPanel.fichaResumo(ficha)
+    .map((row) => `<div class="crm-ficha-row"><span>${esc(row.label)}</span><strong>${esc(row.value)}</strong></div>`).join('');
+  const statusAtual = drafts.status || ficha.status || '';
+  const statusOptions = [...window.crmPanel.STATUSES];
+  if (statusAtual && !statusOptions.includes(statusAtual)) statusOptions.unshift(statusAtual);
+  const historico = (ficha.historico || []).length
+    ? `<div class="crm-history">${ficha.historico.map((item) => `<div class="crm-history-item"><small>${esc(window.crmPanel.formatData(item.em))}${item.tipo ? ` · ${esc(item.tipo)}` : ''}</small><p>${esc(item.texto)}</p></div>`).join('')}</div>`
+    : '<p class="field-help">Sem histórico registrado nesta ficha.</p>';
+  const phone = window.crmSync?.normalizeBrazilPhone(ficha.telefone || '');
+  return `<section class="card setting-card"><h2>${esc(ficha.nome || 'Ficha do CRM')} <span class="tag">${ficha.tipo === 'cliente' ? 'Cliente' : 'Lead'}</span>${ficha.status ? ` <span class="tag good">${esc(ficha.status)}</span>` : ''}</h2>
+    <div class="crm-ficha-resumo">${resumo || '<p class="field-help">Ficha sem detalhes além do cadastro.</p>'}</div>
+    <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="crm-open-conversation" ${phone ? '' : 'disabled'}>Abrir conversa (escolher WhatsApp)</button></div>
+    <h3 class="crm-subtitle">Status</h3>
+    <div class="field-row"><div class="field"><label for="crm-ficha-status">Novo status</label><select id="crm-ficha-status">${statusOptions.map((status) => `<option value="${esc(status)}" ${status === statusAtual ? 'selected' : ''}>${esc(status)}</option>`).join('')}</select></div>
+    <div class="field"><label for="crm-ficha-motivo">Motivo</label><input id="crm-ficha-motivo" maxlength="300" value="${esc(drafts.motivo)}" placeholder="Obrigatório p/ Perfil Inválido (ex.: Sem interesse)"></div></div>
+    <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-save-status" ${panel.busy ? 'disabled' : ''}>Salvar status</button></div>
+    <h3 class="crm-subtitle">Nota / histórico</h3>
+    ${historico}
+    <div class="field"><label for="crm-ficha-nota">Nova nota</label><textarea id="crm-ficha-nota" maxlength="2000" placeholder="Ex.: pediu retorno amanhã, aguardando cidade e idades">${esc(drafts.nota)}</textarea></div>
+    <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-add-nota" ${panel.busy ? 'disabled' : ''}>Adicionar nota</button></div>
+    <h3 class="crm-subtitle">Próxima ação / tarefa</h3>
+    <div class="field-row"><div class="field"><label for="crm-tarefa-titulo">Título</label><input id="crm-tarefa-titulo" maxlength="160" value="${esc(drafts.tarefaTitulo)}" placeholder="Ex.: Retornar com proposta Smart Up"></div>
+    <div class="field"><label for="crm-tarefa-data">Data e horário</label><input id="crm-tarefa-data" type="datetime-local" value="${esc(drafts.tarefaData)}"></div></div>
+    <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-add-tarefa" ${panel.busy ? 'disabled' : ''}>Criar tarefa</button></div>
+  </section>`;
+}
+function renderCrmPanel() {
+  const panel = state.crmPanel;
+  const status = state.crmStatus || {};
+  const head = heading('CRM CENTRAL', 'CRM', 'Busque o lead/cliente, veja e atualize a ficha sem sair do painel. Nada aqui envia mensagem ao cliente; abrir conversa só prepara a tela na sessão escolhida.');
+  if (!status.hasSecret || !status.enabled) {
+    const titulo = !status.hasSecret ? 'Segredo do CRM não configurado' : 'Integração CRM desligada';
+    const texto = !status.hasSecret
+      ? 'Para usar a aba CRM, configure o segredo em Configurações → Integração CRM: cole o segredo do CRM, marque “Ativar sincronização com o CRM”, salve e teste a conexão. O segredo fica cifrado pelo cofre do sistema e nunca aparece nesta tela.'
+      : 'O segredo já está salvo, mas a integração está desligada. Ative em Configurações → Integração CRM e salve para usar a aba CRM.';
+    return `${head}<div class="notice warn"><span class="notice-icon">!</span><div><strong>${titulo}</strong>${texto}</div></div>
+      <div class="toolbar"><button class="btn btn-primary" data-page="settings">Abrir Configurações → Integração CRM</button></div>
+      ${panel.context ? `<div class="crm-panel-single">${renderCrmContextCard()}</div>` : ''}`;
+  }
+  const results = panel.results;
+  const rows = (results || []).map((item) => `<button type="button" class="chat-search-row card" data-action="crm-open-ficha" data-id="${esc(item.id)}" data-tipo="${esc(item.tipo)}"><span class="chat-search-copy"><strong>${esc(item.nome || formatPhoneBR(item.telefone) || 'Sem nome')}</strong><small>${esc(window.crmPanel.resultadoLinha(item))}</small></span><span class="tag ${item.status === 'Convertido' ? 'good' : ''}">${esc(item.status || (item.tipo === 'cliente' ? 'Cliente' : 'Lead'))}</span></button>`).join('');
+  const drafts = panel.drafts;
+  return `${head}
+  <div class="crm-panel-grid">
+    <div class="crm-panel-col">
+      ${renderCrmContextCard()}
+      <section class="card setting-card"><h2>Buscar no CRM</h2>
+        <div class="quick-links-toolbar"><label class="quick-link-search"><span>Nome ou telefone</span><input id="crm-search-input" type="search" maxlength="120" value="${esc(panel.query)}" placeholder="Ex.: Marilene ou 96477-8885"></label><button class="btn btn-primary" data-action="crm-search" ${panel.searching ? 'disabled' : ''}>${panel.searching ? 'Buscando…' : 'Buscar'}</button></div>
+        ${results === null ? '<p class="field-help">Digite nome ou telefone e busque. Enter também busca.</p>'
+          : (rows ? `<div class="chat-search-list crm-results">${rows}</div>` : '<div class="empty-inline">Nenhum lead/cliente encontrado para essa busca.</div>')}
+      </section>
+      <section class="card setting-card"><h2>Cadastro rápido de lead</h2>
+        <div class="field"><label for="crm-cad-nome">Nome</label><input id="crm-cad-nome" maxlength="120" value="${esc(drafts.cadNome)}" placeholder="Nome do lead"></div>
+        <div class="field-row"><div class="field"><label for="crm-cad-telefone">Telefone (DDD + número)</label><input id="crm-cad-telefone" inputmode="tel" maxlength="20" value="${esc(drafts.cadTelefone)}" placeholder="(11) 91234-5678"></div>
+        <div class="field"><label for="crm-cad-cidade">Cidade</label><input id="crm-cad-cidade" maxlength="80" value="${esc(drafts.cadCidade)}" placeholder="Ex.: São Paulo"></div></div>
+        <div class="field"><label for="crm-cad-campanha">Campanha (opcional)</label><select id="crm-cad-campanha"><option value="" ${!drafts.cadCampanha ? 'selected' : ''}>Sem campanha</option>${window.crmPanel.CAMPAIGNS.map((campaign) => `<option value="${campaign}" ${drafts.cadCampanha === campaign ? 'selected' : ''}>${campaign}</option>`).join('')}</select></div>
+        <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="crm-create-lead" ${panel.busy ? 'disabled' : ''}>Cadastrar lead</button></div>
+        <p class="field-help">Se o telefone já existir no CRM, nada é duplicado: a ficha existente abre com aviso.</p>
+      </section>
+    </div>
+    <div class="crm-panel-col">${renderCrmFichaCard()}</div>
+  </div>`;
+}
 // Respostas rápidas (0.22.33): templates do CRM com atalho 1-4; inserir
 // preenche o campo da conversa aberta da sessão escolhida, sem enviar.
 function quickRepliesDialog(accountId = '') {
@@ -815,7 +1024,7 @@ async function insertQuickReply(templateId) {
 }
 function render() {
   if (appLocked) return;
-  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch };
+  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch, crm: renderCrmPanel };
   const operationsPage = window.operationsTools?.render?.(state.page, state);
   const extraPage = window.salesTools?.render?.(state.page, state);
   const productivityPage = window.productivityTools?.render?.(state.page, state);
@@ -1045,6 +1254,9 @@ document.addEventListener('click', async (event) => {
     if (!result?.ok) { showToast('Não consegui abrir essa conversa na sessão; confira se ela continua na lista carregada.', 'error'); return; }
     state.selectedAccountId = item.accountId; state.workspaceCollapsed = false; go('workspace');
     showToast(`Conversa aberta em “${item.accountLabel}”. Nenhuma mensagem foi enviada.`);
+    // Nome = número (não salvo) casa com a ficha; contato salvo marca
+    // "sem telefone legível" na aba CRM, sem inventar número.
+    void matchCrmContext({ source: 'open', accountId: item.accountId, name: item.name || '' }, { announceMissing: true });
     return;
   }
   if (action === 'quick-replies') { quickRepliesDialog(button.dataset.id || ''); return; }
@@ -1055,7 +1267,9 @@ document.addEventListener('click', async (event) => {
     const result = await window.panelApi.accounts.openPhone(accountId, phone);
     if (!result.ok) { showToast(result.reason === 'invalid_phone' ? 'Informe um DDD e telefone válidos (10 ou 11 dígitos).' : 'Não foi possível abrir a conversa nesse perfil.', 'error'); return; }
     state.selectedAccountId = accountId; state.workspaceCollapsed = false; closeDialog(); go('workspace');
-    showToast('Conversa aberta no WhatsApp Web. Nenhuma mensagem foi enviada.'); return;
+    showToast('Conversa aberta no WhatsApp Web. Nenhuma mensagem foi enviada.');
+    void matchCrmContext({ source: 'open', accountId, phone: phone || '' }, { announceMissing: true });
+    return;
   }
   if (action === 'recover-session') { const result = await window.panelApi.accounts.recover(button.dataset.id); if (result.ok) showToast('Recuperação guiada iniciada; acompanhe o QR ou o login na Central WhatsApp.'); else showToast('Não foi possível recuperar esta sessão.', 'error'); return; }
   if (action === 'suspend-account') {
@@ -1246,6 +1460,78 @@ document.addEventListener('click', async (event) => {
     const result = await window.panelApi.crm.configure({ secret: null, enabled: false });
     if (result.ok) { state.crmStatus = result.status; render(); showToast('Segredo removido e integração desligada.'); } return;
   }
+  if (action === 'crm-search') { await runCrmSearch(); return; }
+  if (action === 'crm-open-ficha') { await loadCrmFicha({ id: button.dataset.id, tipo: button.dataset.tipo }, { announceMissing: true }); return; }
+  if (action === 'crm-context-ficha') {
+    captureCrmDrafts();
+    if (state.crmPanel.context?.ficha) { setSelectedCrmFicha(state.crmPanel.context.ficha); render(); }
+    return;
+  }
+  if (action === 'crm-context-buscar-nome') { await runCrmSearch(state.crmPanel.context?.nome || ''); return; }
+  if (action === 'crm-context-cadastrar') {
+    captureCrmDrafts();
+    const context = state.crmPanel.context;
+    if (context?.phone) state.crmPanel.drafts.cadTelefone = formatPhoneBR(context.phone);
+    if (context?.nome && !window.crmSync?.extractPhoneFromText(context.nome)) state.crmPanel.drafts.cadNome = context.nome;
+    render(); $('#crm-cad-nome')?.focus(); return;
+  }
+  if (action === 'crm-open-conversation') {
+    const ficha = state.crmPanel.ficha;
+    const phone = window.crmSync?.normalizeBrazilPhone(ficha?.telefone || '');
+    if (!phone) { showToast('Esta ficha não tem telefone válido para abrir conversa.', 'warn'); return; }
+    captureCrmDrafts();
+    openConversationSelector({ phone, name: ficha.nome || '' });
+    return;
+  }
+  if (['crm-save-status', 'crm-add-nota', 'crm-add-tarefa', 'crm-create-lead'].includes(action)) {
+    captureCrmDrafts();
+    const panel = state.crmPanel;
+    if (panel.busy) return;
+    const ficha = panel.ficha;
+    let built; let call; let successMessage; let clearDrafts = [];
+    if (action === 'crm-create-lead') {
+      built = window.crmPanel.buildCriarPayload({
+        nome: panel.drafts.cadNome, telefone: panel.drafts.cadTelefone,
+        cidade: panel.drafts.cadCidade, campanha: panel.drafts.cadCampanha
+      });
+      call = () => window.panelApi.crm.criarLead(built.payload);
+    } else {
+      if (!ficha) { showToast('Abra uma ficha antes de alterar.', 'warn'); return; }
+      const base = { id: ficha.id, tipo: ficha.tipo };
+      if (action === 'crm-save-status') {
+        built = window.crmPanel.buildStatusPayload({ ...base, status: panel.drafts.status, motivo: panel.drafts.motivo });
+        call = () => window.panelApi.crm.atualizarStatus(built.payload);
+        successMessage = 'Status atualizado no CRM.';
+        clearDrafts = ['motivo'];
+      } else if (action === 'crm-add-nota') {
+        built = window.crmPanel.buildNotaPayload({ ...base, texto: panel.drafts.nota });
+        call = () => window.panelApi.crm.adicionarNota(built.payload);
+        successMessage = 'Nota adicionada ao histórico.';
+        clearDrafts = ['nota'];
+      } else {
+        built = window.crmPanel.buildTarefaPayload({ ...base, titulo: panel.drafts.tarefaTitulo, data: panel.drafts.tarefaData });
+        call = () => window.panelApi.crm.criarTarefa(built.payload);
+        successMessage = 'Tarefa criada no CRM.';
+        clearDrafts = ['tarefaTitulo', 'tarefaData'];
+      }
+    }
+    if (!built.ok) { showToast(window.crmPanel.errorMessage(built.reason), 'warn'); render(); return; }
+    panel.busy = true; render();
+    const result = await call().catch(() => null);
+    panel.busy = false;
+    if (!result?.ok) { crmFailToast(result); render(); return; }
+    for (const key of clearDrafts) panel.drafts[key] = '';
+    if (action === 'crm-create-lead') {
+      showToast(result.created ? 'Lead cadastrado no CRM.' : 'Esse telefone já existia no CRM — nada foi duplicado; ficha aberta.', result.created ? '' : 'warn');
+      panel.drafts.cadNome = ''; panel.drafts.cadTelefone = ''; panel.drafts.cadCidade = ''; panel.drafts.cadCampanha = '';
+      await loadCrmFicha({ phone: built.payload.telefone }, { announceMissing: true });
+    } else {
+      showToast(successMessage);
+      await loadCrmFicha({ id: ficha.id, tipo: ficha.tipo });
+    }
+    render();
+    return;
+  }
   if (action === 'google-configure') { const result = await window.panelApi.google.configure($('#google-client-id')?.value, $('#google-client-secret')?.value); showToast(result.ok ? 'Credenciais Google protegidas e salvas.' : 'Informe o Client ID e o Client Secret.', result.ok ? '' : 'error'); if (result.ok) { state.googleStatus = await window.panelApi.google.status(); render(); } return; }
   if (action === 'google-connect') { const result = await window.panelApi.google.connect(); if (result.ok) showToast('A janela do Google foi aberta. Conclua a autorização para voltar ao painel.'); else showToast(result.reason === 'missing_credentials' ? 'Salve primeiro as credenciais OAuth do Google.' : 'Não foi possível iniciar o login Google.', 'error'); return; }
   if (action === 'google-calendar') { try { const calendars = await window.panelApi.google.calendars(); const text = calendars.map((c, i) => `${i + 1}. ${c.name}`).join('\n'); const answer = prompt(`Escolha o número do calendário:\n${text}`, '1'); const c = calendars[Number(answer) - 1]; if (c) { await window.panelApi.google.selectCalendar(c.id, c.name); state.googleStatus = await window.panelApi.google.status(); render(); showToast(`Calendário “${c.name}” selecionado.`); } } catch { showToast('Não foi possível carregar os calendários Google.', 'error'); } return; }
@@ -1382,6 +1668,11 @@ document.addEventListener('keydown', (event) => {
     void runChatSearch();
     return;
   }
+  if (event.target?.id === 'crm-search-input' && event.key === 'Enter') {
+    event.preventDefault();
+    void runCrmSearch(event.target.value || '');
+    return;
+  }
   // Dentro do diálogo de respostas rápidas, 1-4 insere o template.
   if (/^[1-4]$/.test(event.key) && document.querySelector('.quick-reply-list') && !(event.target instanceof Element && event.target.closest('input, textarea, select'))) {
     const item = window.chatTools?.listTemplates().find((template) => template.atalho === event.key);
@@ -1493,6 +1784,8 @@ function clearSensitiveState() {
   state.notifications = []; state.diagnostics = []; state.activity = [];
   state.sessionStatuses = {}; state.messageStats = {}; state.unreadCounts = {};
   state.selectedAccountId = ''; state.visibleAccountIds = [];
+  // Aba CRM: ficha/busca/contexto são dado de cliente — saem junto no bloqueio.
+  state.crmPanel = { query: '', searching: false, results: null, ficha: null, fichaLoading: false, busy: false, context: null, drafts: { status: '', motivo: '', nota: '', tarefaTitulo: '', tarefaData: '', cadNome: '', cadTelefone: '', cadCidade: '', cadCampanha: '' } };
   content.innerHTML = '';
   renderSessionNav();
 }
@@ -1618,6 +1911,9 @@ async function init() {
   });
   window.panelApi.onUnreadOpen((accountId) => { if (appLocked) return; if (state.accounts.some((account) => account.id === accountId)) void openEmbeddedSession(accountId); });
   window.panelApi.onWhatsAppNotification((payload) => { if (appLocked) return; window.productivityTools?.addWhatsAppNotification?.(payload); });
+  // Aba CRM: conversa aberta/mensagem nova observada pelo main (somente
+  // leitura) casa o telefone legível com a ficha; bloqueado, nada popula.
+  window.panelApi.onCrmConversationContext?.((payload) => { if (appLocked) return; void matchCrmContext(payload || {}); });
   window.panelApi.onSessionError((payload) => { if (appLocked) return; const account = accountName(payload?.accountId); state.diagnostics.unshift({ id: uid(), type: 'session-error', accountId: payload?.accountId || '', title: 'Erro de sessão WhatsApp', detail: payload?.exhausted ? 'Recuperação automática esgotada' : 'Recuperação automática iniciada', at: new Date().toISOString() }); state.diagnostics = state.diagnostics.slice(0, 50); void window.panelApi.vault.save({ diagnostics: state.diagnostics }); showToast(payload.exhausted ? `${account}: recuperação automática esgotada.` : `${account}: recuperação automática iniciada.`, 'warn'); });
   window.panelApi.onUpdateEvent((payload) => { if (appLocked) return; state.updateInfo = { ...payload }; if (state.page === 'settings') render(); });
   window.panelApi.onLayoutUpdated?.((payload) => { if (appLocked || !payload?.layout) return; state.viewLayout = { ...state.viewLayout, ...payload.layout }; renderSessionNav(); renderWorkspaceTools(); });

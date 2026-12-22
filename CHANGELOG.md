@@ -1,5 +1,25 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.34] — Aba CRM dentro do painel
+
+- Nova aba **CRM**: busca por nome/telefone, ficha resumida (telefone,
+  cidade/UF, status, campanha, origem, plano/valor, último contato, retorno,
+  próxima ação, observações e histórico — só o que o CRM devolver), status
+  editável (Em Atendimento, Em Negociação, Perfil Inválido com motivo,
+  Convertido), adicionar nota ao histórico, criar próxima ação/tarefa com
+  data e abrir a conversa pelo seletor de sessão existente (sem enviar nada).
+- Cadastro rápido de lead (nome, telefone, cidade, campanha opcional
+  SM1/OF1/LEAD1/SITE1); se o telefone já existir, avisa e abre a ficha
+  existente, sem duplicar.
+- Conversa aberta ou mensagem nova com telefone legível (contato não salvo)
+  casa automaticamente com a ficha e mostra na aba CRM; contato salvo mostra
+  "sem telefone legível — busque manualmente", sem inventar número.
+- Usa o mesmo segredo de Configurações → Integração CRM (POST
+  `/api/painel-crm` na mesma origem, header `x-painel-secret`, só no main);
+  sem segredo ou com a integração desligada, a aba pede a configuração e
+  nada é chamado (fail-closed). Lógica pura em `src/crm-panel.js`, com
+  testes em `tests/crm-panel.test.js`.
+
 ## [0.22.33] — Busca global de conversas + respostas rápidas
 
 - Busca global (menu ou Ctrl+Shift+F, também dentro do WhatsApp): procura

@@ -1,4 +1,4 @@
-# Integração Painel ↔ CRM (0.22.32)
+# Integração Painel ↔ CRM (0.22.34)
 
 ## CRM → Painel (abrir conversa)
 
@@ -40,6 +40,51 @@ labels, campaign, status, lastMessagePreview (≤240), ts}`.
 - Dedupe/throttle de 10 min por evento idêntico e **fila offline**
   persistente (`crm-queue.json`, teto 200) com retry/backoff (máx. 8
   tentativas). Desligar a integração pausa observação e envio.
+
+## Aba CRM dentro do painel (0.22.34)
+
+A aba **CRM** (menu lateral) trabalha a ficha sem sair do painel, via
+`POST /api/painel-crm` **na mesma origem** da URL configurada acima, com o
+mesmo header `x-painel-secret`. Quem chama é o processo principal (main): o
+segredo nunca chega à tela (renderer), a log ou a arquivo em texto puro, e a
+resposta é sanitizada para só os campos do contrato (campo extra, como CPF
+ou e-mail, não atravessa).
+
+**Passo manual (uma vez):** em **Configurações → Integração CRM**, cole o
+segredo do CRM, marque **Ativar sincronização com o CRM**, clique em
+**Salvar integração** e depois em **Testar conexão**. Sem segredo ou com a
+integração desligada, a aba CRM mostra esse estado e **não chama o CRM**
+(fail-closed; segredo errado volta 401 e a aba avisa).
+
+Na aba:
+
+- **Buscar** por nome ou telefone; clicar num resultado abre a **ficha
+  resumida** (telefone, cidade/UF, status, campanha/código, origem,
+  plano/valor, último contato, retorno, próxima ação, observações e
+  histórico — só os campos que o CRM devolver, nada inventado).
+- **Status editável**: Em Atendimento, Em Negociação, Perfil Inválido
+  (motivo obrigatório, ex.: "Sem interesse") ou Convertido, com salvar.
+- **Nota/histórico**: adicionar nota à ficha.
+- **Próxima ação/tarefa**: título + data/horário.
+- **Abrir conversa**: usa o seletor "Por qual WhatsApp falar?" existente;
+  abre na sessão escolhida, **sem enviar mensagem**.
+- **Cadastro rápido de lead**: nome, telefone, cidade e campanha opcional
+  (SM1/OF1/LEAD1/SITE1). Se o telefone já existir no CRM, nada é duplicado:
+  a aba avisa e abre a ficha existente.
+- **Casamento automático**: ao abrir uma conversa (pelo painel, pela busca
+  global, pelo deep link ou clicando dentro do WhatsApp Web) ou ao chegar
+  mensagem nova, se o telefone estiver **legível** (contato não salvo, nome
+  = número) a ficha é buscada por telefone e mostrada na aba CRM (com aviso
+  em toast; mensagem nova não troca a ficha que estiver em edição). Se for
+  **contato salvo** (só o nome aparece), a aba mostra **"sem telefone
+  legível — busque manualmente"**, com atalho para buscar pelo nome; nenhum
+  número é adivinhado.
+
+Ações do contrato: `buscar`, `ficha` (por telefone ou id+tipo), `status`,
+`nota`, `tarefa` e `criar`, validadas no painel (`src/crm-panel.js`) antes
+de sair — telefone brasileiro normalizado, status/campanha das listas
+fechadas, data real. Log registra só ação/ok/status HTTP, nunca segredo,
+telefone, nome ou texto de nota.
 
 ## Limitações do DOM do WhatsApp Web (sem invenção)
 

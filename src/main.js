@@ -13,6 +13,7 @@ const { createGoogleCalendar } = require('./google-calendar');
 const { createAppLock } = require('./app-lock');
 const { PROTOCOL: CONVERSATION_PROTOCOL, parseConversationLink, findConversationLink, parseWhatsAppChatLink, conversationUrl } = require('./conversation-link');
 const crmSync = require('./crm-sync');
+const crmPanel = require('./crm-panel');
 const chatTools = require('./chat-tools');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
@@ -111,6 +112,11 @@ const mutedNotificationAccountIds = new Set();
 const lastOsNotificationAt = new Map();
 const crmObservedChats = new Map(); // `${accountId}|${phone}` -> estado observado
 const crmSentEventKeys = new Map();
+// Aba CRM (0.22.34): contexto da conversa aberta/mensagem nova por sessão,
+// para casar telefone legível com a ficha. Só nome/telefone observados —
+// preview de mensagem nunca vai para o renderer por este canal.
+const crmOpenChatByAccount = new Map(); // accountId -> nome/título observado
+const crmUnreadSavedChats = new Map(); // `${accountId}|${nome}` -> último preview não lido
 let crmConfigCache = null;
 let crmQueueCache = null;
 let crmFlushTimer = null;
@@ -507,6 +513,7 @@ function crmPublicStatus() {
   const config = readCrmConfig();
   return {
     enabled: config.enabled, url: config.url, defaultUrl: crmSync.DEFAULT_CRM_URL,
+    panelUrl: crmPanel.derivePanelApiUrl(config.url),
     hasSecret: Boolean(config.secretEncrypted), secureStorageAvailable: secureStoreAvailable(),
     queueLength: readCrmQueue().length, lastResult: crmLastResult
   };
@@ -544,6 +551,44 @@ async function postCrmPayload(payload) {
   } catch (error) {
     return { ok: false, reason: error?.name === 'AbortError' ? 'timeout' : 'network_error' };
   } finally { clearTimeout(timer); }
+}
+// Aba CRM (0.22.34): POST /api/painel-crm na mesma origem da URL
+// configurada. Fail-closed: sem integração ativa ou sem segredo, nada sai.
+// O segredo só existe aqui no main (header x-painel-secret); o renderer
+// recebe apenas a resposta sanitizada por crm-panel.js. Log só com
+// ação/ok/status — nunca segredo, telefone, nome ou texto de nota.
+async function callCrmPanel(action, input) {
+  const built = crmPanel.buildPanelPayload(action, input);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  const config = readCrmConfig();
+  if (!config.enabled) return { ok: false, reason: 'integration_disabled' };
+  const secret = crmSecret();
+  if (!secret) return { ok: false, reason: 'secret_missing' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(crmPanel.derivePanelApiUrl(config.url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-painel-secret': secret },
+      body: JSON.stringify(built.payload),
+      signal: controller.signal
+    });
+    let body = null;
+    try { body = JSON.parse(await response.text()); } catch { body = null; }
+    const result = crmPanel.parsePanelResponse(action, response.status, body);
+    logger.info('crm_panel_call', { action: String(action || ''), ok: result.ok, status: response.status });
+    return result;
+  } catch (error) {
+    const reason = error?.name === 'AbortError' ? 'timeout' : 'network_error';
+    logger.info('crm_panel_call', { action: String(action || ''), ok: false, status: null, reason });
+    return { ok: false, reason };
+  } finally { clearTimeout(timer); }
+}
+// Avisa o renderer do contexto (conversa aberta/mensagem nova) para a aba
+// CRM casar o telefone legível com a ficha. Sem preview, sem segredo.
+function notifyCrmConversationContext(payload) {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
+  mainWindow.webContents.send('crm-conversation-context', payload);
 }
 function scheduleCrmFlush(delayMs = 0) {
   if (crmFlushTimer) clearTimeout(crmFlushTimer);
@@ -591,7 +636,20 @@ async function observeChatsForCrm(accountId, view) {
   const now = Date.now();
   for (const chat of chats.slice(0, 40)) {
     const phone = crmSync.extractPhoneFromText(chat?.name || '');
-    if (!phone) continue; // contato salvo: DOM não expõe o número
+    if (!phone) {
+      // Contato salvo: DOM não expõe o número — nenhum evento é enviado e
+      // nenhum telefone é inventado. Mensagem nova aqui só marca o contexto
+      // da aba CRM como "sem telefone legível, busque manualmente".
+      const savedName = String(chat?.name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const savedPreview = crmSync.truncatePreview(chat?.preview);
+      if (savedName && chat.unread && savedPreview
+        && crmUnreadSavedChats.get(`${accountId}|${savedName}`) !== savedPreview) {
+        crmUnreadSavedChats.set(`${accountId}|${savedName}`, savedPreview);
+        if (crmUnreadSavedChats.size > 500) crmUnreadSavedChats.clear();
+        notifyCrmConversationContext({ source: 'message_new', accountId, name: savedName, phone: '' });
+      }
+      continue;
+    }
     const labels = crmSync.cleanLabels(chat.labels);
     const preview = crmSync.truncatePreview(chat.preview);
     const direction = chat.direction === 'out' ? 'out' : 'unknown';
@@ -611,6 +669,8 @@ async function observeChatsForCrm(accountId, view) {
     if (previewChanged && direction !== 'out' && chat.unread) {
       previous.lastInAt = now; previous.lastDirection = 'in';
       enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'message_new' }));
+      // Telefone legível: a aba CRM casa com a ficha (busca por telefone).
+      notifyCrmConversationContext({ source: 'message_new', accountId, name: '', phone });
     }
     if (labels.join('|') !== previous.labelsKey) {
       enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'label_status' }));
@@ -622,6 +682,20 @@ async function observeChatsForCrm(accountId, view) {
       enqueueCrmEvent(crmSync.buildCrmEvent({ ...base, event: 'followup_due' }));
     }
   }
+  // Conversa aberta nesta sessão (cabeçalho, somente leitura): mudou o
+  // título, a aba CRM casa o telefone legível — ou marca "sem telefone
+  // legível" quando é contato salvo (só nome no cabeçalho).
+  try {
+    const openName = String(await view.webContents.executeJavaScript(crmPanel.buildOpenChatScript()) || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (openName && crmOpenChatByAccount.get(accountId) !== openName) {
+      crmOpenChatByAccount.set(accountId, openName);
+      notifyCrmConversationContext({
+        source: 'open_chat', accountId, name: openName,
+        phone: crmSync.extractPhoneFromText(openName) || ''
+      });
+    } else if (!openName) crmOpenChatByAccount.delete(accountId);
+  } catch {}
 }
 function originOf(value) { try { return new URL(value).origin; } catch { return ''; } }
 function openExternalUrl(value) {
@@ -2233,6 +2307,9 @@ ipcMain.handle('crm:test', withLockGate(async () => {
   if (result.ok) scheduleCrmFlush(0);
   return { ...result, status: crmPublicStatus() };
 }));
+// Aba CRM: uma porta só, validada por crm-panel.js no main. O renderer
+// nunca vê o segredo nem monta a URL — só pede a ação.
+ipcMain.handle('crm:panel', withLockGate((_event, action, input) => callCrmPanel(action, input)));
 ipcMain.handle('notifications:set-muted', withLockGate((_event, accountIds) => {
   mutedNotificationAccountIds.clear();
   for (const id of Array.isArray(accountIds) ? accountIds.slice(0, 100) : []) {
