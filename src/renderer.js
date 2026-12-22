@@ -3,7 +3,7 @@ const content = $('#page-content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
 const appShell = $('.app-shell');
-const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', crm: 'CRM', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
+const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', 'unified-inbox': 'Caixa única', batch: 'Disparo protegido', crm: 'CRM', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
 const state = {
   page: 'overview', accounts: [], selectedAccountId: '', focusMode: false, responseProfileFilter: 'all',
   viewLayout: { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3 },
@@ -13,12 +13,21 @@ const state = {
   maxAccounts: 32,
   discoveredExtensions: [], dashboardHidden: [], quickLinks: [], quickLinkGroups: [], quickLinkSearch: '', quickLinkCategory: 'all', quickLinkGroup: 'all', quickLinkSort: 'custom', accentColor: '#1c8278', accentIntensity: 100, googleStatus: { configured: false, connected: false, calendarId: 'primary', calendarName: 'Principal' }, crmStatus: { enabled: false, url: '', defaultUrl: '', hasSecret: false, queueLength: 0, lastResult: null },
   chatSearchQuery: '', chatSearchResults: null, chatSearchMeta: null, chatSearchLoading: false,
+  chatSearchFilters: { accountId: '', status: '', onlyUnread: false },
+  inboxItems: null, inboxMeta: null, inboxLoading: false,
+  inboxFilters: { accountId: '', status: '', onlyUnread: true },
+  batch: {
+    accountId: '', spacingSeconds: 90, recipientsText: '', message: '',
+    doNotContactText: '', confirmed: false, evaluation: null,
+    running: false, queue: [], position: 0, timer: null
+  },
   // Aba CRM (0.22.34): busca/ficha/contexto da conversa. Rascunhos ficam no
   // estado para um re-render (ex.: mensagem nova) não apagar o que foi digitado.
   crmPanel: {
     query: '', searching: false, results: null, ficha: null, fichaLoading: false,
     busy: false, context: null,
-    drafts: { status: '', motivo: '', nota: '', tarefaTitulo: '', tarefaData: '', cadNome: '', cadTelefone: '', cadCidade: '', cadCampanha: '' }
+    drafts: { status: '', motivo: '', nota: '', tarefaTitulo: '', tarefaData: '', cadNome: '', cadTelefone: '', cadCidade: '', cadCampanha: '', transcript: '', transcriptConfirmed: false },
+    audioSummary: '', docKind: 'pf', docReceived: [], documents: []
   }
 };
 let pendingConfirmation = null;
@@ -270,7 +279,8 @@ function accountStatus(account) {
   const live = state.sessionStatuses[account.id] || { state: 'idle', detail: 'Sessão ainda não aberta' };
   const labels = {
     idle: ['idle', 'Não aberta'], loading: ['loading', 'Conectando'], qr: ['qr', 'QR disponível'],
-    connected: ['connected', 'Conectado'], ready: ['ready', 'Sessão carregada'], suspended: ['idle', 'Suspensa · dados preservados'], error: ['error', 'Erro de conexão']
+    connected: ['connected', 'Conectado'], ready: ['ready', 'Sessão carregada'], suspended: ['idle', 'Suspensa · dados preservados'], error: ['error', 'Erro de conexão'],
+    recovering: ['loading', 'Recuperando automaticamente'], exhausted: ['error', 'Recuperação esgotada — ação manual'], restricted: ['error', 'Restringido/banido']
   };
   const [key, label] = labels[live.state] || labels.idle;
   return { key, label, detail: live.detail || label };
@@ -435,7 +445,7 @@ function renderCrmSettings() {
   const last = c.lastResult ? `Último envio: ${c.lastResult.ok ? 'ok' : `falhou (${esc(c.lastResult.reason || c.lastResult.status || 'erro')})`} · ${esc(c.lastResult.event || '')}` : 'Nenhum envio ainda.';
   return `<section class="card setting-card"><h2>Integração CRM</h2>
     <p>Envia ao CRM eventos observados nas sessões conectadas (mensagem nova, etiqueta/status, histórico etiquetado e follow-up de 2h30 em Negociação). Somente leitura do WhatsApp Web: nada é enviado ao cliente. O segredo fica cifrado pelo cofre do sistema (safeStorage), nunca em texto puro.</p>
-    <div class="notice ${c.enabled ? 'info' : 'warn'}"><span class="notice-icon">${c.enabled ? '✓' : '!'}</span><div><strong>${c.enabled ? 'Integração ativa' : 'Integração desligada'}</strong> Fila offline: ${Number(c.queueLength) || 0} evento(s). ${last}</div></div>
+    <div class="notice ${c.connection?.ready ? 'info' : 'warn'}"><span class="notice-icon">${c.connection?.ready ? '✓' : '!'}</span><div><strong>${esc(c.connection?.title || (c.enabled ? 'Integração ativa' : 'Integração desligada'))}</strong> Fila offline: ${Number(c.queueLength) || 0} evento(s). ${last}${(c.connection?.guidance || []).length ? `<br>${c.connection.guidance.map(esc).join('<br>')}` : ''}</div></div>
     <label class="checkbox-line"><input id="crm-enabled" type="checkbox" ${c.enabled ? 'checked' : ''}> Ativar sincronização com o CRM</label>
     <div class="field"><label for="crm-url">URL do CRM</label><input id="crm-url" type="url" maxlength="500" value="${esc(c.url || c.defaultUrl || '')}" placeholder="${esc(c.defaultUrl || '')}"></div>
     <div class="field"><label for="crm-secret">Segredo (x-painel-secret)</label><input id="crm-secret" type="password" maxlength="500" autocomplete="new-password" placeholder="${c.hasSecret ? '•••••••• (salvo; deixe vazio para manter)' : 'Cole o segredo do CRM'}"></div>
@@ -775,7 +785,8 @@ window.addEventListener('resize', () => { if (state.page === 'workspace') render
 async function runChatSearch() {
   state.chatSearchLoading = true; render();
   try {
-    const result = await window.panelApi.chats.search(state.chatSearchQuery);
+    state.chatSearchFilters = readInboxFilters('search');
+    const result = await window.panelApi.chats.search(state.chatSearchQuery, state.chatSearchFilters);
     state.chatSearchResults = result?.results || [];
     state.chatSearchMeta = { searched: result?.searchedSessions || [], skipped: result?.skippedSessions || [] };
   } catch {
@@ -787,10 +798,11 @@ async function runChatSearch() {
 function renderGlobalSearch() {
   const meta = state.chatSearchMeta;
   const results = state.chatSearchResults;
-  const rows = (results || []).map((item, index) => `<button type="button" class="chat-search-row card" data-action="open-chat-result" data-index="${index}"><span class="chat-search-copy"><strong>${esc(item.name)}${item.unread ? ' <span class="unread-badge">nova</span>' : ''}</strong><small>${esc(item.preview || 'Sem prévia')}</small>${item.labels?.length ? `<span class="account-tags">${item.labels.map((label) => `<span class="tag">${esc(label)}</span>`).join('')}</span>` : ''}</span><span class="tag">${esc(item.accountLabel)}</span></button>`).join('');
+  const rows = (results || []).map((item, index) => inboxItemRow(item, index, 'search')).join('');
   const metaLine = meta ? `<p class="field-help">Sessões buscadas: ${esc(meta.searched.join(', ') || 'nenhuma aberta')}.${meta.skipped.length ? ` Não buscadas (não abertas/suspensas): ${esc(meta.skipped.join(', '))}. Abra a sessão para ela entrar na busca.` : ''} A lista do WhatsApp Web é virtualizada: conversa fora da tela pode não estar carregada.</p>` : '';
-  return `${heading('TODAS AS SESSÕES', 'Busca global de conversas', 'Procure por nome, telefone, etiqueta ou trecho da última mensagem em todos os WhatsApps abertos. Atalho: Ctrl+Shift+F.', '<button class="btn btn-small" data-action="quick-replies">Respostas rápidas</button>')}
-    <div class="quick-links-toolbar"><label class="quick-link-search"><span>Buscar conversa</span><input id="chat-search-input" type="search" maxlength="120" value="${esc(state.chatSearchQuery)}" placeholder="Ex.: Marilene, 94675, SM1, negociação"></label><button class="btn btn-primary" data-action="run-chat-search" ${state.chatSearchLoading ? 'disabled' : ''}>${state.chatSearchLoading ? 'Buscando…' : 'Buscar em todas'}</button></div>
+  return `${heading('TODAS AS SESSÕES', 'Busca global de conversas', 'Procure por nome, telefone, cidade, campanha, status, etiqueta ou trecho da última mensagem em todos os WhatsApps abertos. Atalho: Ctrl+Shift+F.', '<button class="btn btn-small" data-action="quick-replies">Respostas rápidas</button>')}
+    <div class="quick-links-toolbar"><label class="quick-link-search"><span>Buscar conversa</span><input id="chat-search-input" type="search" maxlength="120" value="${esc(state.chatSearchQuery)}" placeholder="Ex.: Marilene, 94675, Campinas, SM1, negociação"></label><button class="btn btn-primary" data-action="run-chat-search" ${state.chatSearchLoading ? 'disabled' : ''}>${state.chatSearchLoading ? 'Buscando…' : 'Buscar em todas'}</button></div>
+    ${inboxFiltersHtml('search', state.chatSearchFilters)}
     ${metaLine}
     ${results === null ? '<div class="card empty-state"><strong>Digite e busque, ou busque vazio para listar os chats carregados.</strong></div>' : (rows ? `<div class="chat-search-list">${rows}</div>` : '<div class="card empty-state"><strong>Nenhuma conversa encontrada nos chats carregados.</strong><p>Confira se a sessão está aberta e se a conversa aparece na lista dela.</p></div>')}`;
 }
@@ -808,7 +820,8 @@ function captureCrmDrafts() {
     '#crm-search-input': 'query', '#crm-ficha-status': 'status', '#crm-ficha-motivo': 'motivo',
     '#crm-ficha-nota': 'nota', '#crm-tarefa-titulo': 'tarefaTitulo', '#crm-tarefa-data': 'tarefaData',
     '#crm-cad-nome': 'cadNome', '#crm-cad-telefone': 'cadTelefone',
-    '#crm-cad-cidade': 'cadCidade', '#crm-cad-campanha': 'cadCampanha'
+    '#crm-cad-cidade': 'cadCidade', '#crm-cad-campanha': 'cadCampanha',
+    '#crm-audio-transcript': 'transcript'
   };
   for (const [selector, key] of Object.entries(fields)) {
     const element = $(selector);
@@ -830,6 +843,15 @@ function setSelectedCrmFicha(ficha) {
 }
 async function refreshCrmStatus() {
   try { state.crmStatus = await window.panelApi.crm.status(); } catch {}
+}
+async function loadBatchGuard() {
+  try {
+    const result = await window.panelApi.batch.guard();
+    if (result?.ok) {
+      state.batch.spacingSeconds = result.spacingSeconds || 90;
+      state.batch.doNotContactText = (result.doNotContact || []).join('\n');
+    }
+  } catch {}
 }
 function crmFailToast(result) {
   showToast(window.crmPanel.errorMessage(result?.reason), 'error');
@@ -859,6 +881,7 @@ async function loadCrmFicha(input, options = {}) {
   state.crmPanel.fichaLoading = false;
   if (result?.ok) {
     setSelectedCrmFicha(result.ficha);
+    if (result.ficha) void refreshFichaDocuments(result.ficha).then(() => { if (state.page === 'crm') render(); });
     if (!result.ficha && options.announceMissing) showToast('Ficha não encontrada no CRM.', 'warn');
   } else crmFailToast(result);
   if (state.page === 'crm') { captureCrmDrafts(); render(); }
@@ -874,7 +897,19 @@ async function matchCrmContext(payload = {}, options = {}) {
   const panel = state.crmPanel;
   const previous = panel.context;
   if (!match.legivel) {
-    panel.context = { ...match, source: payload.source || '', accountId: payload.accountId || '', ficha: null, loading: false, at: Date.now() };
+    const link = payload.link || null;
+    panel.context = { ...match, source: payload.source || '', accountId: payload.accountId || '', ficha: null, link, loading: false, at: Date.now() };
+    if (link && crmPanelReady()) {
+      panel.context.loading = true;
+      if (state.page === 'crm') { captureCrmDrafts(); render(); }
+      const linked = await window.panelApi.crm.ficha({ id: link.fichaId, tipo: link.tipo }).catch(() => null);
+      panel.context.loading = false;
+      if (linked?.ok && linked.ficha) {
+        panel.context.ficha = linked.ficha;
+        if (payload.source !== 'message_new') setSelectedCrmFicha(linked.ficha);
+        showToast(`CRM: conversa vinculada a ${linked.ficha.nome || 'ficha'} · ${linked.ficha.status || 'sem status'}.`);
+      }
+    }
     if (state.page === 'crm') { captureCrmDrafts(); render(); }
     return;
   }
@@ -909,9 +944,23 @@ function renderCrmContextCard() {
   }
   const origem = context.source === 'message_new' ? 'Mensagem nova' : 'Conversa aberta';
   if (!context.legivel) {
+    if (context.loading) return `<section class="card setting-card"><h2>${origem}: ${esc(context.nome || '')}</h2><p>Buscando a ficha vinculada no CRM…</p></section>`;
+    if (context.link && context.ficha) {
+      const ficha = context.ficha;
+      return `<section class="card setting-card"><h2>${origem}: ${esc(context.nome || '')}</h2>
+        <p>Conversa vinculada manualmente à ficha de <strong>${esc(ficha.nome || 'lead')}</strong> · ${esc(ficha.status || 'sem status')}${ficha.codigo ? ` · ${esc(ficha.codigo)}` : ''}${window.crmPanel.cidadeUf(ficha) ? ` · ${esc(window.crmPanel.cidadeUf(ficha))}` : ''}</p>
+        <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="crm-context-ficha">Ver ficha</button>
+        <button class="btn btn-danger btn-small" data-action="crm-context-unlink">Desfazer vínculo</button></div></section>`;
+    }
+    if (context.link) {
+      return `<section class="card setting-card"><h2>${origem}: ${esc(context.nome || '')}</h2>
+        <p>Conversa vinculada a ${esc(context.link.nome || 'uma ficha do CRM')}, mas a ficha não carregou agora (integração desligada/sem segredo ou ficha removida).</p>
+        <div class="toolbar setting-toolbar"><button class="btn btn-danger btn-small" data-action="crm-context-unlink">Desfazer vínculo</button></div></section>`;
+    }
     return `<section class="card setting-card"><h2>${origem}${context.nome ? `: ${esc(context.nome)}` : ''}</h2>
-      <div class="notice warn"><span class="notice-icon">!</span><div><strong>Sem telefone legível</strong>Contato salvo mostra só o nome no WhatsApp Web, então não dá para casar com o CRM automaticamente. Busque manualmente pelo nome ou telefone.</div></div>
-      ${context.nome ? '<button class="btn btn-small" data-action="crm-context-buscar-nome">Buscar esse nome no CRM</button>' : ''}</section>`;
+      <div class="notice warn"><span class="notice-icon">!</span><div><strong>Sem telefone legível</strong>Contato salvo mostra só o nome no WhatsApp Web, então não dá para casar com o CRM automaticamente. Busque a ficha manualmente e vincule esta conversa a ela: da próxima vez o painel lembra, sem inventar número.</div></div>
+      <div class="toolbar setting-toolbar">${context.nome ? '<button class="btn btn-small" data-action="crm-context-buscar-nome">Buscar esse nome no CRM</button>' : ''}
+      ${state.crmPanel.ficha ? `<button class="btn btn-primary btn-small" data-action="crm-context-link">Vincular à ficha aberta (${esc(state.crmPanel.ficha.nome || 'ficha')})</button>` : ''}</div></section>`;
   }
   if (context.loading) return `<section class="card setting-card"><h2>${origem}: ${esc(formatPhoneBR(context.phone))}</h2><p>Buscando a ficha no CRM…</p></section>`;
   if (context.unavailable) return `<section class="card setting-card"><h2>${origem}: ${esc(formatPhoneBR(context.phone))}</h2><p>Telefone legível, mas a integração CRM está sem segredo ou desligada — configure em Configurações → Integração CRM para casar com a ficha.</p></section>`;
@@ -955,6 +1004,7 @@ function renderCrmFichaCard() {
     <div class="field-row"><div class="field"><label for="crm-tarefa-titulo">Título</label><input id="crm-tarefa-titulo" maxlength="160" value="${esc(drafts.tarefaTitulo)}" placeholder="Ex.: Retornar com proposta Smart Up"></div>
     <div class="field"><label for="crm-tarefa-data">Data e horário</label><input id="crm-tarefa-data" type="datetime-local" value="${esc(drafts.tarefaData)}"></div></div>
     <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-add-tarefa" ${panel.busy ? 'disabled' : ''}>Criar tarefa</button></div>
+    ${renderCrmAudioDocs(ficha)}
   </section>`;
 }
 function renderCrmPanel() {
@@ -1022,9 +1072,331 @@ async function insertQuickReply(templateId) {
   go('workspace');
   showToast('Texto inserido na conversa, sem enviar. Revise e mande quando estiver pronto.');
 }
+// ===== Pacote 0.22.35: caixa única, disparo protegido, vínculo,
+// áudio transcrito e documentos da ficha. Nada envia mensagem ao
+// cliente: abrir conversa só prepara a tela; disparo abre uma conversa
+// por vez com espaçamento e o envio continua manual.
+function inboxItemRow(item, index, source) {
+  const tags = [
+    item.priorityLabel ? `<span class="tag good">${esc(item.priorityLabel)}</span>` : '',
+    item.status ? `<span class="tag">${esc(item.status)}</span>` : '',
+    item.codigo ? `<span class="tag">${esc(item.codigo)}</span>` : '',
+    item.cidade ? `<span class="tag">${esc(item.cidade)}</span>` : '',
+    item.linked ? '<span class="tag">vinculado ao CRM</span>' : '',
+    ...(item.labels || []).filter((label) => label !== item.status && label !== item.codigo).slice(0, 4).map((label) => `<span class="tag">${esc(label)}</span>`)
+  ].join('');
+  return `<button type="button" class="chat-search-row card" data-action="open-inbox-item" data-source="${source}" data-index="${index}">
+    <span class="chat-search-copy"><strong>${esc(item.crmNome || item.name)}${item.unread ? ' <span class="unread-badge">nova</span>' : ''}</strong>
+    <small>${esc(item.preview || 'Sem prévia')}${item.matchedBy && item.matchedBy !== 'listagem' ? ` · achado por ${esc(item.matchedBy)}` : ''}</small>
+    ${tags ? `<span class="account-tags">${tags}</span>` : ''}</span>
+    <span class="tag">${esc(item.accountLabel)}</span></button>`;
+}
+function inboxFiltersHtml(prefix, filters) {
+  const statuses = ['', 'Em Atendimento', 'Em Negociação', 'Perfil Inválido', 'Convertido'];
+  return `<div class="quick-links-toolbar">
+    <label class="quick-link-search"><span>Sessão</span><select id="${prefix}-account"><option value="">Todas as sessões</option>${state.accounts.map((a) => `<option value="${esc(a.id)}" ${filters.accountId === a.id ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>
+    <label class="quick-link-search"><span>Status</span><select id="${prefix}-status">${statuses.map((s) => `<option value="${esc(s)}" ${filters.status === s ? 'selected' : ''}>${s || 'Todos os status'}</option>`).join('')}</select></label>
+    <label class="checkbox-line"><input id="${prefix}-unread" type="checkbox" ${filters.onlyUnread ? 'checked' : ''}> Só não lidas</label>
+  </div>`;
+}
+function readInboxFilters(prefix) {
+  return {
+    accountId: $(`#${prefix}-account`)?.value || '',
+    status: $(`#${prefix}-status`)?.value || '',
+    onlyUnread: Boolean($(`#${prefix}-unread`)?.checked)
+  };
+}
+async function runUnifiedInbox() {
+  state.inboxFilters = readInboxFilters('inbox');
+  state.inboxLoading = true; render();
+  try {
+    const result = await window.panelApi.chats.inbox(state.inboxFilters);
+    state.inboxItems = result?.items || [];
+    state.inboxMeta = { searched: result?.searchedSessions || [], skipped: result?.skippedSessions || [] };
+  } catch {
+    state.inboxItems = []; state.inboxMeta = { searched: [], skipped: [] };
+    showToast('Não foi possível montar a caixa única agora.', 'error');
+  } finally { state.inboxLoading = false; render(); }
+}
+function renderUnifiedInbox() {
+  const items = state.inboxItems;
+  const meta = state.inboxMeta;
+  const rows = (items || []).map((item, index) => inboxItemRow(item, index, 'inbox')).join('');
+  const metaLine = meta ? `<p class="field-help">Sessões lidas: ${esc(meta.searched.join(', ') || 'nenhuma aberta')}.${meta.skipped.length ? ` Não lidas (não abertas/suspensas): ${esc(meta.skipped.join(', '))}.` : ''} A lista do WhatsApp Web é virtualizada: conversa fora da tela pode não estar carregada.</p>` : '';
+  return `${heading('TODAS AS SESSÕES', 'Caixa única', 'Não lidas de todos os WhatsApps abertos, com negociação e lead novo primeiro. Clicar abre a conversa na sessão certa, sem enviar nada.')}
+    ${inboxFiltersHtml('inbox', state.inboxFilters)}
+    <div class="toolbar"><button class="btn btn-primary" data-action="run-inbox" ${state.inboxLoading ? 'disabled' : ''}>${state.inboxLoading ? 'Lendo sessões…' : 'Atualizar caixa única'}</button></div>
+    ${metaLine}
+    ${items === null ? '<div class="card empty-state"><strong>Clique em “Atualizar caixa única” para ler as sessões abertas.</strong></div>'
+      : (rows ? `<div class="chat-search-list">${rows}</div>` : '<div class="card empty-state"><strong>Nenhuma conversa nesses filtros.</strong><p>Abra as sessões e atualize; confira sessão/status acima.</p></div>')}`;
+}
+async function openInboxItem(item) {
+  if (!item) return;
+  const result = await window.panelApi.chats.open(item.accountId, item.name, item.phone || item.name);
+  if (!result?.ok) { showToast('Não consegui abrir essa conversa na sessão; confira se ela continua na lista carregada.', 'error'); return; }
+  state.selectedAccountId = item.accountId; state.workspaceCollapsed = false; go('workspace');
+  showToast(`Conversa aberta em “${item.accountLabel}”. Nenhuma mensagem foi enviada.`);
+  void matchCrmContext({ source: 'open', accountId: item.accountId, name: item.name || '', link: item.linked ? { fichaId: item.fichaId, tipo: item.tipo, nome: item.crmNome, status: item.status, codigo: item.codigo, cidade: item.cidade } : null }, { announceMissing: true });
+}
+
+// ----- Disparo protegido (item 10) -----
+function batchAccountOptions() {
+  return state.accounts.map((account) => {
+    const phone = window.crmSync?.accountPhone(account) || '';
+    const role = window.panelPlus ? window.panelPlus.classifyNumberRole(phone) : { label: '', bulkAllowed: false };
+    const kind = window.crmSync ? window.crmSync.classifySessionStatus(state.sessionStatuses[account.id], account) : { label: '' };
+    return { account, phone, role, kind };
+  });
+}
+function renderBatch() {
+  const batch = state.batch;
+  const options = batchAccountOptions();
+  const selected = options.find((item) => item.account.id === batch.accountId) || options[0];
+  if (selected) batch.accountId = selected.account.id;
+  const evaluation = batch.evaluation;
+  const blocks = evaluation?.blocks?.length
+    ? `<div class="notice warn"><span class="notice-icon">!</span><div><strong>Lote bloqueado</strong>${evaluation.blocks.map((b) => esc(b.message)).join('<br>')}</div></div>` : '';
+  const summary = evaluation ? `<section class="card setting-card"><h2>Conferência do lote</h2>
+    <p>${evaluation.allowed.length} destinatário(s) liberado(s) · ${evaluation.excluded.length} excluído(s) · espaçamento de ${evaluation.spacingSeconds}s entre aberturas · tempo estimado ${evaluation.estimatedMinutes} min.</p>
+    ${evaluation.excluded.length ? `<p class="field-help">Excluídos: ${evaluation.excluded.map((e) => `${esc(e.name || e.phone)} (${esc(window.panelPlus.BATCH_EXCLUSION_LABELS[e.reason] || e.reason)})`).join('; ')}</p>` : ''}
+    ${evaluation.invalid?.length ? `<p class="field-help">Linhas inválidas ignoradas: ${evaluation.invalid.map(esc).join('; ')}</p>` : ''}
+    ${blocks}
+    <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="batch-start" ${evaluation.ok && !batch.running ? '' : 'disabled'}>Começar fila (abre 1 por vez, sem enviar)</button>
+    ${batch.running ? '<button class="btn btn-danger btn-small" data-action="batch-stop">Parar fila</button>' : ''}</div>
+    ${batch.running ? `<p class="field-help">Fila rodando: ${batch.position}/${batch.queue.length} — abrindo conversa e preparando o texto. O envio é manual, no WhatsApp.</p>` : ''}
+  </section>` : '';
+  return `${heading('OPERAÇÃO PROTEGIDA', 'Disparo protegido', 'Lote com travas: 2666 principal, banido, restringido e pessoal bloqueados; espaçamento mínimo de 60s; lista de não contatar; confirmação antes de começar. O painel abre uma conversa por vez e prepara o texto — quem envia é você.')}
+  <section class="card setting-card"><h2>1. Número de envio</h2>
+    <div class="field"><label for="batch-account">Sessão</label><select id="batch-account">${options.map((item) => `<option value="${esc(item.account.id)}" ${selected?.account.id === item.account.id ? 'selected' : ''}>${esc(item.account.label)} — ${esc(item.role.label)} · ${esc(item.kind.label)}</option>`).join('')}</select></div>
+    ${selected && !selected.role.bulkAllowed ? `<div class="notice warn"><span class="notice-icon">!</span><div><strong>Disparo bloqueado neste número</strong>${esc(selected.role.reason)}</div></div>` : ''}
+    <div class="field-row"><div class="field"><label for="batch-spacing">Espaçamento entre aberturas (segundos, mínimo 60)</label><input id="batch-spacing" type="number" min="60" max="3600" step="10" value="${esc(batch.spacingSeconds)}"></div></div>
+  </section>
+  <section class="card setting-card"><h2>2. Destinatários e mensagem</h2>
+    <div class="field"><label for="batch-recipients">Um por linha: nome e telefone</label><textarea id="batch-recipients" rows="6" placeholder="Ana (11) 91234-5678&#10;Beto (11) 99876-5432">${esc(batch.recipientsText)}</textarea></div>
+    <div class="field"><label for="batch-message">Mensagem preparada (não é enviada automaticamente)</label><textarea id="batch-message" rows="4" maxlength="2000" placeholder="Texto que será inserido na conversa para você revisar e enviar">${esc(batch.message)}</textarea></div>
+    <div class="field"><label for="batch-do-not-contact">Não contatar (um telefone por linha, fica salvo)</label><textarea id="batch-do-not-contact" rows="3" placeholder="(11) 90000-0000">${esc(batch.doNotContactText)}</textarea></div>
+    <label class="checkbox-line"><input id="batch-confirmed" type="checkbox" ${batch.confirmed ? 'checked' : ''}> Conferi a lista, o número de envio e o espaçamento</label>
+    <div class="toolbar setting-toolbar"><button class="btn btn-primary btn-small" data-action="batch-evaluate">Conferir lote</button>
+    <button class="btn btn-small" data-action="batch-save-guard">Salvar não-contatar e espaçamento</button></div>
+  </section>
+  ${summary}`;
+}
+function captureBatchDrafts() {
+  const batch = state.batch;
+  batch.accountId = $('#batch-account')?.value || batch.accountId;
+  batch.spacingSeconds = Number($('#batch-spacing')?.value || batch.spacingSeconds) || 90;
+  batch.recipientsText = $('#batch-recipients')?.value ?? batch.recipientsText;
+  batch.message = $('#batch-message')?.value ?? batch.message;
+  batch.doNotContactText = $('#batch-do-not-contact')?.value ?? batch.doNotContactText;
+  batch.confirmed = Boolean($('#batch-confirmed')?.checked);
+}
+async function evaluateBatch() {
+  captureBatchDrafts();
+  const batch = state.batch;
+  await window.panelApi.batch.updateGuard({
+    doNotContact: batch.doNotContactText.split(/[\n;,]+/).map((line) => line.trim()).filter(Boolean),
+    spacingSeconds: batch.spacingSeconds
+  }).catch(() => null);
+  const result = await window.panelApi.batch.plan({
+    accountId: batch.accountId, recipientsText: batch.recipientsText,
+    spacingSeconds: batch.spacingSeconds, confirmed: batch.confirmed
+  }).catch(() => null);
+  if (!result) { showToast('Não foi possível conferir o lote agora.', 'error'); return; }
+  if (result.ok === false && result.reason === 'account_not_found') { showToast('Sessão não encontrada.', 'error'); return; }
+  batch.evaluation = result;
+  render();
+  showToast(result.ok ? 'Lote liberado para a fila protegida.' : 'Lote bloqueado: veja os motivos na tela.', result.ok ? '' : 'warn');
+}
+async function runBatchQueue() {
+  const batch = state.batch;
+  const evaluation = batch.evaluation;
+  if (!evaluation?.ok || batch.running) return;
+  batch.queue = window.panelPlus.planBatchSchedule(evaluation.allowed, evaluation.spacingSeconds, Date.now());
+  batch.position = 0;
+  batch.running = true;
+  render();
+  for (const item of batch.queue) {
+    if (!batch.running) break;
+    const waitMs = item.openAt - Date.now();
+    if (waitMs > 0) await new Promise((resolve) => { batch.timer = setTimeout(resolve, waitMs); });
+    if (!batch.running) break;
+    batch.position = item.position;
+    const opened = await window.panelApi.accounts.openPhone(batch.accountId, item.phone, batch.message.trim() || undefined).catch(() => null);
+    if (!opened?.ok) { showToast(`Não abri a conversa de ${item.name || item.phone}; fila pausada.`, 'error'); break; }
+    state.selectedAccountId = batch.accountId; state.workspaceCollapsed = false;
+    go('workspace');
+    showToast(`Fila ${item.position}/${batch.queue.length}: conversa de ${item.name || item.phone} preparada. Revise e envie manualmente.`);
+    if (state.page === 'batch') render();
+  }
+  batch.running = false;
+  if (state.page === 'batch') render();
+}
+function stopBatchQueue() {
+  state.batch.running = false;
+  if (state.batch.timer) clearTimeout(state.batch.timer);
+  showToast('Fila de disparo parada. Nenhuma mensagem foi enviada pelo painel.', 'warn');
+  render();
+}
+
+// ----- Vínculo, áudio e documentos na ficha (itens 8, 2 e 3) -----
+async function linkContextToFicha() {
+  const panel = state.crmPanel;
+  const context = panel.context;
+  const ficha = panel.ficha;
+  if (!context?.nome || !context.accountId || !ficha) { showToast('Abra a conversa salva e a ficha do CRM antes de vincular.', 'warn'); return; }
+  const result = await window.panelApi.crm.links.upsert({
+    accountId: context.accountId, chatName: context.nome,
+    fichaId: ficha.id, tipo: ficha.tipo, nome: ficha.nome || '',
+    status: ficha.status || '', codigo: ficha.codigo || '',
+    cidade: window.crmPanel.cidadeUf(ficha)
+  }).catch(() => null);
+  if (!result?.ok) { showToast('Não foi possível salvar o vínculo.', 'error'); return; }
+  context.link = result.link;
+  context.ficha = ficha;
+  showToast(`Conversa “${context.nome}” vinculada à ficha de ${ficha.nome || 'lead'}. Da próxima vez o painel lembra.`);
+  render();
+}
+async function unlinkContext() {
+  const context = state.crmPanel.context;
+  if (!context?.nome || !context.accountId) return;
+  const result = await window.panelApi.crm.links.remove({ accountId: context.accountId, chatName: context.nome }).catch(() => null);
+  if (!result?.ok) { showToast('Não foi possível desfazer o vínculo.', 'error'); return; }
+  context.link = null;
+  context.ficha = null;
+  showToast('Vínculo desfeito.');
+  render();
+}
+function renderCrmAudioDocs(ficha) {
+  const panel = state.crmPanel;
+  const provider = window.panelPlus.transcriptionProviderState({});
+  const kind = panel.docKind || 'pf';
+  const checklist = window.panelPlus.documentChecklist(kind, panel.docReceived || []);
+  const docs = (panel.documents || []).filter((doc) => doc.fichaId === ficha.id);
+  return `<h3 class="crm-subtitle">Áudio do cliente</h3>
+    <p class="field-help"><strong>${esc(provider.title)}.</strong> ${esc(provider.guidance[1] || '')}</p>
+    <div class="field"><label for="crm-audio-transcript">Transcrição do áudio (colar/importar)</label>
+    <textarea id="crm-audio-transcript" maxlength="8000" rows="4" placeholder="Cole aqui a transcrição do áudio do cliente">${esc(panel.drafts.transcript || '')}</textarea></div>
+    <label class="checkbox-line"><input id="crm-audio-confirmed" type="checkbox" ${panel.drafts.transcriptConfirmed ? 'checked' : ''}> Conferi a transcrição ouvindo o áudio</label>
+    <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-audio-save" ${panel.busy ? 'disabled' : ''}>Resumir e salvar no histórico</button></div>
+    ${panel.audioSummary ? `<p class="field-help"><strong>Ponto principal:</strong> ${esc(panel.audioSummary)}</p>` : ''}
+    <h3 class="crm-subtitle">Documentos</h3>
+    <div class="field"><label for="crm-doc-kind">Tipo de contratação</label>
+    <select id="crm-doc-kind"><option value="pf" ${kind === 'pf' ? 'selected' : ''}>Pessoa física</option><option value="pj" ${kind === 'pj' ? 'selected' : ''}>Empresarial / MEI / CAEPF</option></select></div>
+    <div class="crm-doc-checklist">${checklist.items.map((item) => `<label class="checkbox-line"><input type="checkbox" data-crm-doc-check="${esc(item.id)}" ${item.received ? 'checked' : ''}> ${esc(item.label)}${item.required ? ' *' : ''}</label>`).join('')}</div>
+    <p class="field-help">${checklist.receivedCount}/${checklist.total} recebidos.${checklist.missingRequired.length ? ` Falta obrigatório: ${esc(checklist.missingRequired.join('; '))}.` : ' Checklist obrigatório completo.'}</p>
+    <div class="field"><label for="crm-doc-file">Arquivo do documento (JPG, PNG, WebP ou PDF, até 10 MB)</label>
+    <input id="crm-doc-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf"></div>
+    <div class="toolbar setting-toolbar"><button class="btn btn-small" data-action="crm-doc-save" ${panel.busy ? 'disabled' : ''}>Guardar arquivo na ficha e registrar</button></div>
+    ${docs.length ? `<div class="crm-history">${docs.map((doc) => `<div class="crm-history-item"><small>${esc(window.crmPanel.formatData(doc.savedAt))}</small><p>${esc(doc.fileName)}${doc.legibility ? ` · ${esc(doc.legibility.label)} (${doc.legibility.score}/100)` : ''}</p></div>`).join('')}</div>` : '<p class="field-help">Nenhum documento guardado nesta ficha ainda. O arquivo fica neste computador; a nota no CRM registra checklist e legibilidade estimada.</p>'}`;
+}
+async function saveAudioNote() {
+  const panel = state.crmPanel;
+  const ficha = panel.ficha;
+  if (!ficha) { showToast('Abra uma ficha antes de salvar o áudio.', 'warn'); return; }
+  panel.drafts.transcript = $('#crm-audio-transcript')?.value || '';
+  panel.drafts.transcriptConfirmed = Boolean($('#crm-audio-confirmed')?.checked);
+  const built = window.panelPlus.buildTranscriptionNote({
+    transcript: panel.drafts.transcript, confirmed: panel.drafts.transcriptConfirmed
+  });
+  if (!built.ok) { showToast('Cole a transcrição do áudio antes de salvar.', 'warn'); return; }
+  panel.audioSummary = built.summary;
+  panel.busy = true; render();
+  const result = await window.panelApi.crm.adicionarNota({ id: ficha.id, tipo: ficha.tipo, texto: built.texto }).catch(() => null);
+  panel.busy = false;
+  if (!result?.ok) { crmFailToast(result); render(); return; }
+  panel.drafts.transcript = '';
+  panel.drafts.transcriptConfirmed = false;
+  showToast(built.confirmed ? 'Áudio resumido e salvo no histórico.' : 'Áudio salvo no histórico como NÃO conferido.', built.confirmed ? '' : 'warn');
+  await loadCrmFicha({ id: ficha.id, tipo: ficha.tipo });
+  render();
+}
+function sampleImageLegibility(file) {
+  return new Promise((resolve) => {
+    if (!file || !/^image\//.test(file.type || '')) { resolve(null); return; }
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 320 / Math.max(image.naturalWidth, image.naturalHeight, 1));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let total = 0; let count = 0; const values = [];
+        for (let i = 0; i < data.length; i += 16) {
+          const brightness = (data[i] + data[i + 1] + data[i + 2]) / 3;
+          values.push(brightness); total += brightness; count++;
+        }
+        const mean = count ? total / count : 0;
+        const variance = count ? values.reduce((sum, v) => sum + ((v - mean) ** 2), 0) / count : 0;
+        resolve({
+          width: image.naturalWidth, height: image.naturalHeight,
+          sizeBytes: file.size, meanBrightness: Math.round(mean),
+          contrast: Math.round(Math.sqrt(variance))
+        });
+      } catch { resolve({ width: image.naturalWidth, height: image.naturalHeight, sizeBytes: file.size }); }
+      URL.revokeObjectURL(url);
+    };
+    image.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    image.src = url;
+  });
+}
+async function saveDocument() {
+  const panel = state.crmPanel;
+  const ficha = panel.ficha;
+  if (!ficha) { showToast('Abra uma ficha antes de guardar documento.', 'warn'); return; }
+  panel.docKind = $('#crm-doc-kind')?.value || panel.docKind || 'pf';
+  panel.docReceived = [...document.querySelectorAll('[data-crm-doc-check]:checked')].map((node) => node.dataset.crmDocCheck);
+  const file = $('#crm-doc-file')?.files?.[0];
+  if (!file) { showToast('Escolha o arquivo do documento.', 'warn'); return; }
+  const validated = window.panelPlus.validateDocumentFile({ name: file.name, sizeBytes: file.size });
+  if (!validated.ok) {
+    showToast(validated.reason === 'document_too_large' ? 'Arquivo acima de 10 MB.' : 'Formato não aceito: use JPG, PNG, WebP ou PDF.', 'error');
+    return;
+  }
+  panel.busy = true; render();
+  try {
+    const legibilityInput = await sampleImageLegibility(file);
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    const saved = await window.panelApi.docs.save({
+      fichaId: ficha.id, tipo: ficha.tipo, name: file.name,
+      base64: btoa(binary), legibility: legibilityInput
+    });
+    if (!saved?.ok) { showToast('Não foi possível guardar o documento.', 'error'); return; }
+    panel.documents = saved.documents || panel.documents;
+    const note = window.panelPlus.buildDocumentNote({
+      kind: panel.docKind, receivedIds: panel.docReceived,
+      fileName: file.name, legibility: saved.document?.legibility
+    });
+    const noted = await window.panelApi.crm.adicionarNota({ id: ficha.id, tipo: ficha.tipo, texto: note.texto }).catch(() => null);
+    if (!noted?.ok) {
+      showToast('Arquivo guardado na ficha, mas a nota no CRM falhou. Confira a integração.', 'warn');
+    } else {
+      showToast(saved.document?.legibility?.verdict === 'ilegivel'
+        ? 'Documento guardado, mas parece ilegível: peça reenvio ao cliente.'
+        : 'Documento guardado na ficha e registrado no CRM.',
+        saved.document?.legibility?.verdict === 'legivel' ? '' : 'warn');
+    }
+    await loadCrmFicha({ id: ficha.id, tipo: ficha.tipo });
+  } finally {
+    panel.busy = false;
+    render();
+  }
+}
+async function refreshFichaDocuments(ficha) {
+  if (!ficha) return;
+  const result = await window.panelApi.docs.list(ficha.id).catch(() => null);
+  if (result?.ok) state.crmPanel.documents = result.documents || [];
+}
+
 function render() {
   if (appLocked) return;
-  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch, crm: renderCrmPanel };
+  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch, 'unified-inbox': renderUnifiedInbox, batch: renderBatch, crm: renderCrmPanel };
   const operationsPage = window.operationsTools?.render?.(state.page, state);
   const extraPage = window.salesTools?.render?.(state.page, state);
   const productivityPage = window.productivityTools?.render?.(state.page, state);
@@ -1247,6 +1619,28 @@ document.addEventListener('click', async (event) => {
     return;
   }
   if (action === 'run-chat-search') { state.chatSearchQuery = $('#chat-search-input')?.value || ''; await runChatSearch(); return; }
+  if (action === 'run-inbox') { await runUnifiedInbox(); return; }
+  if (action === 'open-inbox-item') {
+    const source = button.dataset.source === 'search' ? state.chatSearchResults : state.inboxItems;
+    await openInboxItem((source || [])[Number(button.dataset.index)]);
+    return;
+  }
+  if (action === 'batch-evaluate') { await evaluateBatch(); return; }
+  if (action === 'batch-save-guard') {
+    captureBatchDrafts();
+    const result = await window.panelApi.batch.updateGuard({
+      doNotContact: state.batch.doNotContactText.split(/[\n;,]+/).map((line) => line.trim()).filter(Boolean),
+      spacingSeconds: state.batch.spacingSeconds
+    }).catch(() => null);
+    showToast(result?.ok ? 'Não-contatar e espaçamento salvos.' : 'Não foi possível salvar a guarda de disparo.', result?.ok ? '' : 'error');
+    return;
+  }
+  if (action === 'batch-start') { void runBatchQueue(); return; }
+  if (action === 'batch-stop') { stopBatchQueue(); return; }
+  if (action === 'crm-context-link') { captureCrmDrafts(); await linkContextToFicha(); return; }
+  if (action === 'crm-context-unlink') { captureCrmDrafts(); await unlinkContext(); return; }
+  if (action === 'crm-audio-save') { captureCrmDrafts(); await saveAudioNote(); return; }
+  if (action === 'crm-doc-save') { captureCrmDrafts(); await saveDocument(); return; }
   if (action === 'open-chat-result') {
     const item = (state.chatSearchResults || [])[Number(button.dataset.index)];
     if (!item) return;
@@ -1826,7 +2220,7 @@ async function loadSensitiveData() {
     window.panelApi.accounts.list(), window.panelApi.accounts.statuses(), window.panelApi.vault.load(), window.panelApi.status(),
     window.panelApi.preferences.load(), window.panelApi.accounts.unread(), window.panelApi.accounts.metrics(), window.panelApi.media.systemStatus(), window.panelApi.google.status(), window.panelApi.crm.status().catch(() => null)
   ]);
-  appLockStatus = await window.panelApi.lock.status(); state.googleStatus = googleStatus || state.googleStatus; if (crmStatus) state.crmStatus = crmStatus; state.accounts = accounts; state.selectedAccountId = accounts[0]?.id || ''; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
+  appLockStatus = await window.panelApi.lock.status(); state.googleStatus = googleStatus || state.googleStatus; if (crmStatus) state.crmStatus = crmStatus; void loadBatchGuard(); state.accounts = accounts; state.selectedAccountId = accounts[0]?.id || ''; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
   state.sessionStatuses = statuses || {}; state.unreadCounts = unreadCounts || {}; state.messageStats = messageStats || {};
   state.mediaSystemStatus = mediaSystemStatus || state.mediaSystemStatus;
   state.maxAccounts = Number(appStatus.maxAccounts) || 32;
@@ -1914,6 +2308,17 @@ async function init() {
   // Aba CRM: conversa aberta/mensagem nova observada pelo main (somente
   // leitura) casa o telefone legível com a ficha; bloqueado, nada popula.
   window.panelApi.onCrmConversationContext?.((payload) => { if (appLocked) return; void matchCrmContext(payload || {}); });
+  document.addEventListener('change', (event) => {
+    if (event.target?.id === 'crm-doc-kind') {
+      captureCrmDrafts();
+      state.crmPanel.docKind = event.target.value || 'pf';
+      state.crmPanel.docReceived = [];
+      render();
+    }
+    if (event.target?.dataset?.crmDocCheck) {
+      state.crmPanel.docReceived = [...document.querySelectorAll('[data-crm-doc-check]:checked')].map((node) => node.dataset.crmDocCheck);
+    }
+  });
   window.panelApi.onSessionError((payload) => { if (appLocked) return; const account = accountName(payload?.accountId); state.diagnostics.unshift({ id: uid(), type: 'session-error', accountId: payload?.accountId || '', title: 'Erro de sessão WhatsApp', detail: payload?.exhausted ? 'Recuperação automática esgotada' : 'Recuperação automática iniciada', at: new Date().toISOString() }); state.diagnostics = state.diagnostics.slice(0, 50); void window.panelApi.vault.save({ diagnostics: state.diagnostics }); showToast(payload.exhausted ? `${account}: recuperação automática esgotada.` : `${account}: recuperação automática iniciada.`, 'warn'); });
   window.panelApi.onUpdateEvent((payload) => { if (appLocked) return; state.updateInfo = { ...payload }; if (state.page === 'settings') render(); });
   window.panelApi.onLayoutUpdated?.((payload) => { if (appLocked || !payload?.layout) return; state.viewLayout = { ...state.viewLayout, ...payload.layout }; renderSessionNav(); renderWorkspaceTools(); });

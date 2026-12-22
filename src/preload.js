@@ -52,7 +52,8 @@ contextBridge.exposeInMainWorld('panelApi', {
     remove: (accountId, extensionId) => ipcRenderer.invoke('extensions:remove', accountId, extensionId)
   },
   chats: {
-    search: (query) => ipcRenderer.invoke('chats:search', query),
+    search: (query, filters) => ipcRenderer.invoke('chats:search', query, filters || {}),
+    inbox: (filters) => ipcRenderer.invoke('chats:inbox', filters || {}),
     open: (accountId, name, phone) => ipcRenderer.invoke('chats:open', accountId, name, phone),
     insertReply: (accountId, text) => ipcRenderer.invoke('chats:insert-reply', accountId, text)
   },
@@ -67,7 +68,21 @@ contextBridge.exposeInMainWorld('panelApi', {
     atualizarStatus: (input) => ipcRenderer.invoke('crm:panel', 'status', input || {}),
     adicionarNota: (input) => ipcRenderer.invoke('crm:panel', 'nota', input || {}),
     criarTarefa: (input) => ipcRenderer.invoke('crm:panel', 'tarefa', input || {}),
-    criarLead: (input) => ipcRenderer.invoke('crm:panel', 'criar', input || {})
+    criarLead: (input) => ipcRenderer.invoke('crm:panel', 'criar', input || {}),
+    links: {
+      list: () => ipcRenderer.invoke('crm:links:list'),
+      upsert: (input) => ipcRenderer.invoke('crm:links:upsert', input || {}),
+      remove: (input) => ipcRenderer.invoke('crm:links:remove', input || {})
+    }
+  },
+  batch: {
+    guard: () => ipcRenderer.invoke('batch:guard'),
+    updateGuard: (patch) => ipcRenderer.invoke('batch:guard:update', patch || {}),
+    plan: (input) => ipcRenderer.invoke('batch:plan', input || {})
+  },
+  docs: {
+    list: (fichaId) => ipcRenderer.invoke('docs:list', fichaId || ''),
+    save: (input) => ipcRenderer.invoke('docs:save', input || {})
   },
   notifications: { setMuted: (accountIds) => ipcRenderer.invoke('notifications:set-muted', accountIds) },
   clipboard: { writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text) },

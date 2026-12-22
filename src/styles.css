@@ -321,3 +321,4 @@ body[data-theme="dark"] .progress-track{background:#303b41}
 .crm-history-item small{color:var(--muted);font-size:10px}
 .crm-history-item p{margin:5px 0 0;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 @media(max-width:1100px){.crm-panel-grid{grid-template-columns:1fr}.crm-ficha-row{grid-template-columns:120px 1fr}}
+.crm-doc-checklist{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 14px;margin:10px 0}

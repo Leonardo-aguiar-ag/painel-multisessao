@@ -1,5 +1,42 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.35] — Caixa única, disparo protegido, vínculo, áudio e documentos
+
+- **Caixa única** (menu novo): não lidas de todas as sessões abertas,
+  negociação e lead novo (etiqueta/campanha ou ficha vinculada) primeiro,
+  filtro por sessão/status/só não lidas; clicar abre a conversa na sessão
+  certa, sem enviar nada.
+- **Busca global** ampliada: nome, telefone, cidade, campanha, status,
+  etiqueta ou trecho da prévia, com os mesmos filtros; contato salvo só
+  mostra cidade/status quando há vínculo manual — nada é inventado.
+- **Disparo protegido** (menu novo): lote bloqueado no número principal
+  2666, no banido, no restringido, no pessoal e em número desconhecido;
+  sessão desconectada também bloqueia. Espaçamento mínimo de 60s (padrão
+  90s), lista de não contatar salva, confirmação obrigatória e fila que
+  abre uma conversa por vez preparando o texto — o envio continua manual.
+- **Vínculo conversa ↔ ficha**: contato salvo sem telefone legível pode ser
+  vinculado manualmente a uma ficha do CRM; o painel lembra depois, mostra
+  a ficha ao abrir a conversa e permite desfazer. Nenhum telefone é
+  inventado ou guardado no vínculo.
+- **Recuperação de sessão**: crash recria só a view da sessão, travamento
+  recarrega com backoff (2s→60s) e trava de tentativas, tela em branco
+  repinta antes de escalar, memória alta suspende a sessão inativa mais
+  pesada uma por vez (nunca a ativa). Estados claros: "Recuperando
+  automaticamente" e "Recuperação esgotada — ação manual".
+- **Integração CRM**: estado claro sem segredo/desligada/401 com orientação
+  curta (Vercel `PAINEL_SYNC_SECRET` + Configurações → Integração CRM +
+  testar conexão); segredo continua manual e só no processo principal.
+- **Áudio do cliente na ficha**: colar a transcrição, resumo do ponto
+  principal e salvamento no histórico do CRM, marcado como conferido ou
+  "NÃO conferida". Transcrição automática ainda não configurada (sem
+  serviço/chave): a tela diz isso e o caminho manual funciona.
+- **Documentos na ficha**: checklist PF ou empresarial/MEI/CAEPF, arquivo
+  (JPG/PNG/WebP/PDF até 10 MB) guardado localmente por ficha, estimativa
+  de legibilidade para imagem (legível/duvidosa/ilegível, sempre pendente
+  de confirmação humana) e nota no histórico do CRM. Nada é enviado ao
+  cliente automaticamente; documento não vai para log.
+- Lógica pura em `src/panel-plus.js`, testes em `tests/panel-plus.test.js`.
+
 ## [0.22.34] — Aba CRM dentro do painel
 
 - Nova aba **CRM**: busca por nome/telefone, ficha resumida (telefone,

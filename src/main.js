@@ -15,6 +15,7 @@ const { PROTOCOL: CONVERSATION_PROTOCOL, parseConversationLink, findConversation
 const crmSync = require('./crm-sync');
 const crmPanel = require('./crm-panel');
 const chatTools = require('./chat-tools');
+const panelPlus = require('./panel-plus');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -117,6 +118,8 @@ const crmSentEventKeys = new Map();
 // preview de mensagem nunca vai para o renderer por este canal.
 const crmOpenChatByAccount = new Map(); // accountId -> nome/título observado
 const crmUnreadSavedChats = new Map(); // `${accountId}|${nome}` -> último preview não lido
+let crmLinksCache = null;
+let batchGuardCache = null;
 let crmConfigCache = null;
 let crmQueueCache = null;
 let crmFlushTimer = null;
@@ -262,11 +265,25 @@ function startMemoryGuard() {
     const limit = Number(appPreferences.memoryLimitMb) || 0;
     if (!limit || totalMemoryMb() <= limit) return;
     const protectedIds = new Set([activeAccountId, ...activeAccountIds].filter(Boolean));
-    const candidates = [...waViews.keys()].filter(id => !protectedIds.has(id));
     let suspended = 0;
-    for (const id of candidates) {
-      if (totalMemoryMb() <= limit) break;
-      const result = suspendWhatsAppView(id); if (result?.ok) suspended++;
+    // Uma sessão por vez (a inativa mais pesada), reavaliando o total:
+    // nunca suspender a ativa nem derrubar várias de uma vez.
+    while (totalMemoryMb() > limit) {
+      const metrics = app.getAppMetrics().map((item) => ({ pid: item.pid, memoryMb: Math.round((Number(item.memory?.workingSetSize) || 0) / 1024) }));
+      const viewPids = new Map();
+      for (const [accountId, view] of waViews) {
+        try { if (view && !view.webContents.isDestroyed()) viewPids.set(accountId, view.webContents.getProcessId()); } catch {}
+      }
+      const byAccount = attributeMemoryByPid(metrics, viewPids);
+      const sessions = [...waViews.keys()].map((id) => ({ accountId: id, memoryMb: byAccount[id]?.memoryMb || 0, isActive: protectedIds.has(id) }));
+      const candidate = panelPlus.pickMemorySuspensionCandidate(sessions, limit, totalMemoryMb());
+      if (!candidate) break;
+      const decision = panelPlus.decideSessionRecovery({ reason: 'memory', memoryMb: totalMemoryMb(), memoryLimitMb: limit, isActive: false });
+      if (decision.action !== 'suspend-inactive') break;
+      const result = suspendWhatsAppView(candidate);
+      if (!result?.ok) break;
+      suspended++;
+      logger.info('memory_guard_suspended', { accountId: candidate, totalMb: totalMemoryMb(), limitMb: limit });
     }
     if (suspended && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('memory-guard', { limitMb: limit, totalMb: totalMemoryMb(), suspended });
   }, 15000);
@@ -515,7 +532,8 @@ function crmPublicStatus() {
     enabled: config.enabled, url: config.url, defaultUrl: crmSync.DEFAULT_CRM_URL,
     panelUrl: crmPanel.derivePanelApiUrl(config.url),
     hasSecret: Boolean(config.secretEncrypted), secureStorageAvailable: secureStoreAvailable(),
-    queueLength: readCrmQueue().length, lastResult: crmLastResult
+    queueLength: readCrmQueue().length, lastResult: crmLastResult,
+    connection: panelPlus.crmConnectionState({ hasSecret: Boolean(config.secretEncrypted), enabled: config.enabled }, crmLastResult)
   };
 }
 function readCrmQueue() {
@@ -586,6 +604,65 @@ async function callCrmPanel(action, input) {
 }
 // Avisa o renderer do contexto (conversa aberta/mensagem nova) para a aba
 // CRM casar o telefone legível com a ficha. Sem preview, sem segredo.
+// ===== Vínculo contato salvo <-> ficha CRM (item 8) =====
+// Persistido local (crm-links.json): conversa observada -> ficha
+// confirmada manualmente. Sem telefone inventado, sem segredo.
+function readCrmLinks() {
+  if (crmLinksCache) return crmLinksCache;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(dataPath('crm-links.json'), 'utf8'));
+    crmLinksCache = (Array.isArray(parsed) ? parsed : []).map(panelPlus.normalizeLink).filter(Boolean).slice(-panelPlus.MAX_LINKS);
+  } catch { crmLinksCache = []; }
+  return crmLinksCache;
+}
+function writeCrmLinks() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const target = dataPath('crm-links.json'), temp = `${target}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(readCrmLinks(), null, 2), { mode: 0o600 });
+    fs.renameSync(temp, target);
+    return true;
+  } catch { return false; }
+}
+// ===== Guarda de disparo (item 10): não-contatar + espaçamento =====
+function readBatchGuard() {
+  if (batchGuardCache) return batchGuardCache;
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(dataPath('batch-guard.json'), 'utf8')) || {}; } catch {}
+  batchGuardCache = {
+    doNotContact: panelPlus.normalizeDoNotContact(saved.doNotContact),
+    spacingSeconds: panelPlus.cleanSpacingSeconds(saved.spacingSeconds)
+  };
+  return batchGuardCache;
+}
+function writeBatchGuard() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const target = dataPath('batch-guard.json'), temp = `${target}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(readBatchGuard(), null, 2), { mode: 0o600 });
+    fs.renameSync(temp, target);
+    return true;
+  } catch { return false; }
+}
+// ===== Documentos da ficha (item 3) =====
+// Arquivo fica local, em userData/documentos/<fichaId>/, com índice
+// documentos.json. Conteúdo nunca vai para log; a nota no CRM leva só
+// checklist/legibilidade estimada. A API do painel não recebe upload.
+function readDocumentIndex() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(dataPath('documentos.json'), 'utf8'));
+    return Array.isArray(parsed) ? parsed.filter((item) => item && item.fichaId && item.fileName).slice(-1000) : [];
+  } catch { return []; }
+}
+function writeDocumentIndex(index) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const target = dataPath('documentos.json'), temp = `${target}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(index.slice(-1000), null, 2), { mode: 0o600 });
+    fs.renameSync(temp, target);
+    return true;
+  } catch { return false; }
+}
 function notifyCrmConversationContext(payload) {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
   mainWindow.webContents.send('crm-conversation-context', payload);
@@ -646,7 +723,8 @@ async function observeChatsForCrm(accountId, view) {
         && crmUnreadSavedChats.get(`${accountId}|${savedName}`) !== savedPreview) {
         crmUnreadSavedChats.set(`${accountId}|${savedName}`, savedPreview);
         if (crmUnreadSavedChats.size > 500) crmUnreadSavedChats.clear();
-        notifyCrmConversationContext({ source: 'message_new', accountId, name: savedName, phone: '' });
+        const link = panelPlus.findLink(readCrmLinks(), accountId, savedName);
+        notifyCrmConversationContext({ source: 'message_new', accountId, name: savedName, phone: '', link });
       }
       continue;
     }
@@ -690,9 +768,10 @@ async function observeChatsForCrm(accountId, view) {
       .replace(/\s+/g, ' ').trim().slice(0, 120);
     if (openName && crmOpenChatByAccount.get(accountId) !== openName) {
       crmOpenChatByAccount.set(accountId, openName);
+      const openPhone = crmSync.extractPhoneFromText(openName) || '';
       notifyCrmConversationContext({
-        source: 'open_chat', accountId, name: openName,
-        phone: crmSync.extractPhoneFromText(openName) || ''
+        source: 'open_chat', accountId, name: openName, phone: openPhone,
+        link: openPhone ? null : panelPlus.findLink(readCrmLinks(), accountId, openName)
       });
     } else if (!openName) crmOpenChatByAccount.delete(accountId);
   } catch {}
@@ -796,7 +875,7 @@ function updateUnreadCount(accountId, count) {
 async function inspectWhatsAppStatus(accountId, view) {
   if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) return;
   const startedAt = Date.now();
-  if (sessionStatuses.get(accountId)?.state === 'error') return;
+  if (['error', 'exhausted'].includes(sessionStatuses.get(accountId)?.state)) return;
   try {
     const detected = await view.webContents.executeJavaScript(buildWhatsAppHealthCheckScript());
     sessionResponseTimes.set(accountId, Date.now() - startedAt);
@@ -838,7 +917,7 @@ async function inspectWhatsAppStatus(accountId, view) {
   } catch (error) {
     logger.warn('session_health_check_failed', { accountId, error: error?.message || String(error) });
     publishSessionStatus(accountId, 'error', 'A sessão não respondeu ao health check; reconexão controlada agendada', true);
-    scheduleSessionRecovery(accountId);
+    scheduleSessionRecovery(accountId, 'unresponsive');
   }
 }
 function startSessionStatusPolling(accountId, view) {
@@ -1317,33 +1396,49 @@ function suspendWhatsAppView(accountId) {
   updateViewBounds();
   return { ok: true, accountId: id };
 }
-function scheduleSessionRecovery(accountId) {
+function scheduleSessionRecovery(accountId, reason = 'load-failed') {
   if (removingAccountIds.has(accountId) || !readAccounts().some((item) => item.id === accountId)) return;
   const prior = sessionRecoveryAttempts.get(accountId);
   if (prior?.timer) clearTimeout(prior.timer);
-  const attempts = (prior?.attempts || 0) + 1;
-  if (!canRecover(attempts)) {
+  const attempts = prior?.attempts || 0;
+  const decision = panelPlus.decideSessionRecovery({ reason, attempts, state: sessionStatuses.get(accountId)?.state });
+  if (decision.action === 'none') return;
+  if (decision.action === 'exhausted' || !canRecover(attempts + 1)) {
     sessionRecoveryAttempts.delete(accountId);
+    publishSessionStatus(accountId, 'exhausted', decision.detail || 'Recuperação automática esgotada. Use “Recuperar” no perfil.', true);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wa-session-error', { accountId, exhausted: true });
     return;
   }
+  const nextAttempts = attempts + 1;
+  publishSessionStatus(accountId, 'recovering', `${decision.detail} Tentativa ${nextAttempts} de ${panelPlus.RECOVERY_MAX_ATTEMPTS}.`);
   const timer = setTimeout(() => {
     if (removingAccountIds.has(accountId) || !readAccounts().some((item) => item.id === accountId)) { sessionRecoveryAttempts.delete(accountId); return; }
-    sessionRecoveryAttempts.set(accountId, { attempts, timer: null });
+    sessionRecoveryAttempts.set(accountId, { attempts: nextAttempts, timer: null });
     void enqueueSessionRecovery(async () => {
       const view = waViews.get(accountId);
       try {
-        if (view && !view.webContents.isDestroyed()) await view.webContents.loadURL(WA_URL);
-        else {
-          if (view) { try { mainWindow?.contentView.removeChildView(view); } catch {} waViews.delete(accountId); }
-          await openWhatsAppView(accountId, WA_URL);
+        if (decision.action === 'recreate-view' || !view || view.webContents.isDestroyed()) {
+          // Crash: recria SÓ esta vista; as outras sessões não são tocadas.
+          if (view) {
+            const poller = sessionStatusPollers.get(accountId);
+            if (poller) clearInterval(poller);
+            sessionStatusPollers.delete(accountId);
+            clearBlackPaneTimers(accountId);
+            try { mainWindow?.contentView.removeChildView(view); } catch {}
+            try { if (!view.webContents.isDestroyed()) view.webContents.destroy(); } catch {}
+            waViews.delete(accountId);
+          }
+          const reopened = await openWhatsAppView(accountId, WA_URL, activeAccountId === accountId || activeAccountIds.includes(accountId));
+          if (!reopened?.ok) throw new Error(reopened?.reason || 'recovery_failed');
+        } else {
+          await view.webContents.loadURL(WA_URL);
         }
         return { ok: true };
-      } catch (error) { publishSessionStatus(accountId, 'error', `Falha na recuperação automática: ${error.message}`, true); scheduleSessionRecovery(accountId); return { ok: false, reason: 'recovery_failed' }; }
+      } catch (error) { publishSessionStatus(accountId, 'error', `Falha na recuperação automática: ${error.message}`, true); scheduleSessionRecovery(accountId, reason); return { ok: false, reason: 'recovery_failed' }; }
     });
-  }, recoveryDelay(attempts));
+  }, decision.delayMs || recoveryDelay(nextAttempts));
   timer.unref?.();
-  sessionRecoveryAttempts.set(accountId, { attempts, timer });
+  sessionRecoveryAttempts.set(accountId, { attempts: nextAttempts, timer });
 }
 function allowedNavigation(url, accountId) {
   try {
@@ -1512,16 +1607,28 @@ async function openWhatsAppView(accountId, url = WA_URL, display = true) {
       if (!isMainFrame || errorCode === -3) return;
       if (isTransientNavigationError(errorCode)) {
         publishSessionStatus(id, 'loading', 'Falha transitória ao carregar o WhatsApp Web; tentando novamente');
-        scheduleSessionRecovery(id);
+        scheduleSessionRecovery(id, 'load-failed');
         return;
       }
       publishSessionStatus(id, 'error', `${errorDescription || 'Falha de rede'} (${errorCode})`, true);
-      scheduleSessionRecovery(id);
+      scheduleSessionRecovery(id, 'load-failed');
     });
     view.webContents.on('render-process-gone', () => {
       publishSessionStatus(id, 'error', 'O processo da sessão caiu; tentando recuperar automaticamente', true);
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wa-session-error', { accountId: id });
-      scheduleSessionRecovery(id);
+      scheduleSessionRecovery(id, 'crash');
+    });
+    // Sessão travada (sem resposta) recupera só esta vista, com backoff;
+    // se voltar a responder, o estado é republicado pelo health check.
+    view.webContents.on('unresponsive', () => {
+      publishSessionStatus(id, 'error', 'A sessão travou (sem resposta); recuperação automática agendada', true);
+      scheduleSessionRecovery(id, 'unresponsive');
+    });
+    view.webContents.on('responsive', () => {
+      const recovery = sessionRecoveryAttempts.get(id);
+      if (recovery?.timer) clearTimeout(recovery.timer);
+      sessionRecoveryAttempts.delete(id);
+      void inspectWhatsAppStatus(id, view);
     });
     mainWindow.contentView.addChildView(view);
     waViews.set(id, view);
@@ -1563,7 +1670,7 @@ async function openConversationByPhone(accountId, phoneValue, textValue = '') {
 // (lista virtualizada do WhatsApp Web). Sessão não aberta/suspensa não
 // é aberta só para buscar; ela volta em `skippedSessions` para a tela
 // avisar. Somente leitura: nenhum clique/envio nesta etapa.
-async function searchChatsGlobal(query) {
+async function collectLoadedChats() {
   const accounts = readAccounts();
   const sessions = [];
   const skippedSessions = [];
@@ -1575,12 +1682,43 @@ async function searchChatsGlobal(query) {
     }
     try {
       const chats = await view.webContents.executeJavaScript(chatTools.buildChatListScript());
-      sessions.push({ accountId: account.id, accountLabel: account.label, chats: Array.isArray(chats) ? chats : [] });
+      sessions.push({
+        accountId: account.id, accountLabel: account.label,
+        sessionState: sessionStatuses.get(account.id)?.state || 'idle',
+        chats: Array.isArray(chats) ? chats : []
+      });
     } catch { skippedSessions.push(account.label); }
   }
+  return { sessions, skippedSessions };
+}
+// Busca ampliada (item 11): nome/telefone/cidade/campanha/status/
+// etiqueta/palavra, com vínculo manual enriquecendo cidade/status.
+async function searchChatsGlobal(query, filters = {}) {
+  const { sessions, skippedSessions } = await collectLoadedChats();
   return {
     ok: true,
-    results: chatTools.searchChats(sessions, String(query || '').slice(0, 120)),
+    results: panelPlus.searchAllConversations(sessions, String(query || '').slice(0, 120), {
+      links: readCrmLinks(),
+      accountId: filters?.accountId || '',
+      status: filters?.status || '',
+      onlyUnread: filters?.onlyUnread === true
+    }),
+    searchedSessions: sessions.map((item) => item.accountLabel),
+    skippedSessions
+  };
+}
+// Caixa única (item 1): não lidas de todas as sessões abertas,
+// priorizadas (negociação/lead novo primeiro). Somente leitura.
+async function unifiedInbox(filters = {}) {
+  const { sessions, skippedSessions } = await collectLoadedChats();
+  return {
+    ok: true,
+    items: panelPlus.buildUnifiedInbox(sessions, {
+      links: readCrmLinks(),
+      accountId: filters?.accountId || '',
+      status: filters?.status || '',
+      onlyUnread: filters?.onlyUnread === true
+    }),
     searchedSessions: sessions.map((item) => item.accountLabel),
     skippedSessions
   };
@@ -2454,7 +2592,86 @@ ipcMain.handle('accounts:update-media-settings', (_event, accountId, value = {})
 });
 ipcMain.handle('accounts:open', withLockGate((_event, accountId) => openWhatsAppView(accountId)));
 ipcMain.handle('accounts:open-phone', withLockGate((_event, accountId, phone, text) => openConversationByPhone(accountId, phone, text)));
-ipcMain.handle('chats:search', withLockGate((_event, query) => searchChatsGlobal(query)));
+ipcMain.handle('chats:search', withLockGate((_event, query, filters) => searchChatsGlobal(query, filters && typeof filters === 'object' ? filters : {})));
+ipcMain.handle('chats:inbox', withLockGate((_event, filters) => unifiedInbox(filters && typeof filters === 'object' ? filters : {})));
+// Vínculo contato salvo <-> ficha CRM (item 8)
+ipcMain.handle('crm:links:list', withLockGate(() => ({ ok: true, links: readCrmLinks() })));
+ipcMain.handle('crm:links:upsert', withLockGate((_event, input = {}) => {
+  const result = panelPlus.upsertLink(readCrmLinks(), input && typeof input === 'object' ? input : {});
+  if (!result.ok) return { ok: false, reason: result.reason };
+  crmLinksCache = result.links;
+  if (!writeCrmLinks()) return { ok: false, reason: 'save_failed' };
+  return { ok: true, link: result.link, links: crmLinksCache };
+}));
+ipcMain.handle('crm:links:remove', withLockGate((_event, input = {}) => {
+  const result = panelPlus.removeLink(readCrmLinks(), input?.accountId, input?.chatName);
+  crmLinksCache = result.links;
+  if (!writeCrmLinks()) return { ok: false, reason: 'save_failed' };
+  return { ok: result.ok, links: crmLinksCache };
+}));
+// Disparo protegido (item 10): o main valida papel do número, estado
+// da sessão, não-contatar e confirmação. Nada é enviado aqui: o plano
+// só autoriza a fila de aberturas espaçadas no renderer.
+ipcMain.handle('batch:guard', withLockGate(() => ({ ok: true, guard: readBatchGuard() })));
+ipcMain.handle('batch:guard:update', withLockGate((_event, patch = {}) => {
+  const guard = readBatchGuard();
+  if (Array.isArray(patch?.doNotContact)) guard.doNotContact = panelPlus.normalizeDoNotContact(patch.doNotContact);
+  if (patch?.spacingSeconds !== undefined) guard.spacingSeconds = panelPlus.cleanSpacingSeconds(patch.spacingSeconds);
+  batchGuardCache = guard;
+  if (!writeBatchGuard()) return { ok: false, reason: 'save_failed' };
+  return { ok: true, guard };
+}));
+ipcMain.handle('batch:plan', withLockGate((_event, input = {}) => {
+  const account = readAccounts().find((item) => item.id === normalizeId(input?.accountId));
+  if (!account) return { ok: false, reason: 'account_not_found' };
+  const guard = readBatchGuard();
+  const sessionKind = crmSync.classifySessionStatus(sessionStatuses.get(account.id), account).kind;
+  const evaluation = panelPlus.evaluateBatch({
+    sessionPhone: crmSync.accountPhone(account) || '',
+    sessionKind,
+    recipientsText: String(input?.recipientsText || '').slice(0, 20000),
+    doNotContact: guard.doNotContact,
+    spacingSeconds: input?.spacingSeconds ?? guard.spacingSeconds,
+    confirmed: input?.confirmed === true
+  });
+  logger.info('batch_plan_evaluated', { accountId: account.id, ok: evaluation.ok, allowed: evaluation.allowed.length, excluded: evaluation.excluded.length, blocks: evaluation.blocks.map((b) => b.code) });
+  return { ...evaluation, accountId: account.id, accountLabel: account.label, sessionKind };
+}));
+// Documentos da ficha (item 3): arquivo local validado, sem log de
+// conteúdo/nome de cliente; índice só com metadados da ficha.
+ipcMain.handle('docs:list', withLockGate((_event, fichaId) => {
+  const id = String(fichaId || '').trim().slice(0, 200);
+  return { ok: true, documents: readDocumentIndex().filter((item) => !id || item.fichaId === id) };
+}));
+ipcMain.handle('docs:save', withLockGate(async (_event, input = {}) => {
+  const fichaId = String(input?.fichaId || '').trim();
+  const tipo = ['lead', 'cliente'].includes(String(input?.tipo || '').toLowerCase()) ? String(input.tipo).toLowerCase() : '';
+  if (!fichaId || fichaId.length > 200 || /[\s\u0000-\u001f/\\]/.test(fichaId) || !tipo) return { ok: false, reason: 'invalid_ficha' };
+  const base64 = typeof input?.base64 === 'string' ? input.base64 : '';
+  if (!base64 || base64.length > Math.ceil(panelPlus.MAX_DOCUMENT_BYTES * 1.4)) return { ok: false, reason: 'document_too_large' };
+  let buffer;
+  try { buffer = Buffer.from(base64, 'base64'); } catch { return { ok: false, reason: 'invalid_document' }; }
+  const validated = panelPlus.validateDocumentFile({ name: input?.name, sizeBytes: buffer.length });
+  if (!validated.ok) return { ok: false, reason: validated.reason };
+  const safeName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${validated.ext}`;
+  const folder = dataPath(path.join('documentos', fichaId));
+  try {
+    await fs.promises.mkdir(folder, { recursive: true });
+    await fs.promises.writeFile(path.join(folder, safeName), buffer, { mode: 0o600 });
+  } catch { return { ok: false, reason: 'save_failed' }; }
+  const legibility = input?.legibility && typeof input.legibility === 'object'
+    ? panelPlus.assessLegibility(input.legibility) : null;
+  const record = {
+    fichaId, tipo, fileName: validated.name, storedName: safeName,
+    checklistId: String(input?.checklistId || '').slice(0, 60),
+    sizeBytes: buffer.length, legibility,
+    savedAt: new Date().toISOString()
+  };
+  const index = [...readDocumentIndex(), record];
+  if (!writeDocumentIndex(index)) return { ok: false, reason: 'save_failed' };
+  logger.info('document_saved', { tipo, ext: validated.ext, sizeBytes: buffer.length, verdict: legibility?.verdict || null });
+  return { ok: true, document: record, documents: index.filter((item) => item.fichaId === fichaId) };
+}));
 ipcMain.handle('chats:open', withLockGate((_event, accountId, name, phone) => openChatFromSearch(accountId, name, phone)));
 ipcMain.handle('chats:insert-reply', withLockGate((_event, accountId, text) => insertQuickReply(accountId, text)));
 ipcMain.handle('accounts:suspend', withLockGate((_event, accountId) => suspendWhatsAppView(accountId)));
