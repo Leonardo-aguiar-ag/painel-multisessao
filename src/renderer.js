@@ -3,7 +3,7 @@ const content = $('#page-content');
 const dialog = $('#dialog');
 const dialogContent = $('#dialog-content');
 const appShell = $('.app-shell');
-const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', 'unified-inbox': 'Caixa única', batch: 'Disparo protegido', crm: 'CRM', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
+const PAGE_NAMES = { overview: 'Visão geral', accounts: 'Números WhatsApp', workspace: 'Central WhatsApp', notes: 'Anotações', calculator: 'Calculadora', reminders: 'Lembretes e Agenda', agenda: 'Lembretes e Agenda', settings: 'Configurações', health: 'Saúde das sessões', diagnostics: 'Diagnóstico avançado', inbox: 'Inbox unificada', 'global-search': 'Busca global', 'unified-inbox': 'Caixa única', batch: 'Disparo protegido', recordings: 'Gravações de chamadas', crm: 'CRM', 'proposal-calc': 'Proposta rápida', automations: 'Automações locais', 'commercial-dashboard': 'Dashboard comercial', 'quick-links': 'Links Rápidos' };
 const state = {
   page: 'overview', accounts: [], selectedAccountId: '', focusMode: false, responseProfileFilter: 'all',
   viewLayout: { mode: 'desktop', width: 430, height: 680, x: 0.5, y: 0.3 },
@@ -1396,7 +1396,7 @@ async function refreshFichaDocuments(ficha) {
 
 function render() {
   if (appLocked) return;
-  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch, 'unified-inbox': renderUnifiedInbox, batch: renderBatch, crm: renderCrmPanel };
+  const renderers = { overview: renderOverview, health: renderHealth, accounts: renderAccounts, workspace: renderWorkspace, reminders: renderReminders, settings: renderSettings, 'quick-links': renderQuickLinks, 'global-search': renderGlobalSearch, 'unified-inbox': renderUnifiedInbox, batch: renderBatch, recordings: () => window.callRecorder.renderPage(state), crm: renderCrmPanel, 'proposal-calc': () => window.proposalCalc.renderPage(state) };
   const operationsPage = window.operationsTools?.render?.(state.page, state);
   const extraPage = window.salesTools?.render?.(state.page, state);
   const productivityPage = window.productivityTools?.render?.(state.page, state);
@@ -1550,6 +1550,8 @@ document.addEventListener('click', async (event) => {
   if (await window.salesTools?.handleAction?.(action, button, state)) return;
   if (await window.productivityTools?.handleAction?.(action, button, state)) return;
   if (await window.operationsTools?.handleAction?.(action, button, state)) return;
+  if (await window.callRecorder?.handleAction?.(action, button, state)) return;
+  if (await window.proposalCalc?.handleAction?.(action, button, state)) return;
   if (action === 'copy-official-cnpj') {
     const cnpj = ($('#official-cnpj')?.value || '').replace(/\D/g, '');
     if (cnpj.length !== 14) { showToast('Informe os 14 dígitos do CNPJ para copiá-lo.', 'warn'); return; }
@@ -2238,7 +2240,7 @@ async function loadSensitiveData() {
   state.viewLayout = appStatus.viewLayout || state.viewLayout; state.viewLayout.zoomByAccount = state.viewLayout.zoomByAccount || {}; state.visibleAccountIds = state.selectedAccountId ? [state.selectedAccountId] : [];
   state.activity = Array.isArray(vault.value?.activity) ? vault.value.activity : [];
   state.systemTheme = appStatus.systemTheme || 'light';
-  if (!toolsInitialized) { window.salesTools?.init?.(state, vault.value || {}); window.productivityTools?.init?.(state, vault.value || {}); toolsInitialized = true; }
+  if (!toolsInitialized) { window.callRecorder?.init?.({ state, esc, showToast, openDialog, closeDialog, confirmDanger, heading, render }); window.proposalCalc?.init?.({ state, esc, showToast, heading, render }); window.salesTools?.init?.(state, vault.value || {}); window.productivityTools?.init?.(state, vault.value || {}); toolsInitialized = true; }
   else { window.salesTools?.replaceData?.(vault.value?.leads, vault.value?.notes); window.productivityTools?.replaceData?.({ agenda: state.agenda, notifications: state.notifications, diagnostics: state.diagnostics }); }
   state.secureStorageAvailable = Boolean(vault.secureStorageAvailable && appStatus.secureStorageAvailable);
   state.vaultCanWrite = Boolean(vault.canWrite && state.secureStorageAvailable);

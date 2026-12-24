@@ -84,6 +84,13 @@ contextBridge.exposeInMainWorld('panelApi', {
     list: (fichaId) => ipcRenderer.invoke('docs:list', fichaId || ''),
     save: (input) => ipcRenderer.invoke('docs:save', input || {})
   },
+  recordings: {
+    list: () => ipcRenderer.invoke('recordings:list'),
+    save: (input) => ipcRenderer.invoke('recordings:save', input || {}),
+    read: (storedName) => ipcRenderer.invoke('recordings:read', storedName),
+    remove: (storedName) => ipcRenderer.invoke('recordings:remove', storedName),
+    openFolder: () => ipcRenderer.invoke('recordings:open-folder')
+  },
   notifications: { setMuted: (accountIds) => ipcRenderer.invoke('notifications:set-muted', accountIds) },
   clipboard: { writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text) },
   vault: {

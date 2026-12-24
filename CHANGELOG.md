@@ -1,5 +1,44 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.37] — Proposta rápida: calculadora Smart Up
+
+- Novo menu **Proposta rápida**: cidade/praça, idades (uma ou mais vidas)
+  e PF/PJ/MEI geram o Smart Up com coparticipação **total e parcial** —
+  valor por pessoa (com faixa etária), total do mês e 1ª mensalidade.
+- Preços somente da tabela do CRM (`praca-prices.json`, dezembro/2026),
+  extraídos para `src/proposal-calc-data.js` (1.460 valores conferidos
+  contra a fonte). Praça/combinação sem tabela (ex.: Fortaleza, Goiânia,
+  SJC, RJ empresarial, PF apartamento, 30+ vidas) **não recebe estimativa**:
+  a tela diz que não tem tabela e manda cotar no CRM/NotreOne.
+- Cobertura: SP capital, Santos, Campinas, Jundiaí, Mogi das Cruzes, São
+  Bernardo do Campo, Sorocaba e Americana (PF enfermaria; PJ/MEI 1 vida e
+  2–29 vidas, enfermaria e apartamento) e Rio de Janeiro PF (Smart Rio,
+  enfermaria).
+- Regras do cotador do CRM: **75% OFF na 1ª mensalidade só empresarial
+  SP/RJ, 1–29 vidas, até 31/12/2026** (desliga sozinho fora da janela);
+  desconto família PF de 7% com 2+ vidas já no valor, com tabela cheia ao
+  lado; aviso de criança de 0–8 anos sozinha em SP.
+- Botão **Copiar resumo**: texto pronto para colar no WhatsApp, sem
+  saudação, valores escritos, total e parcial explicados em uma linha
+  cada, fidelidade de 12 meses. Nada é enviado automaticamente.
+- A calculadora padrão continua aritmética; o cartão dela agora aponta
+  para a Proposta rápida. Sessões, caixa única, disparo protegido e
+  gravação de chamadas intactos.
+
+## [0.22.36] — Gravação de chamadas nativa
+
+- **Gravar chamada** (botão na barra superior + menu Gravações): gravação
+  manual do áudio da chamada do WhatsApp, sem extensão de terceiros.
+  Captura o áudio do sistema (loopback do Windows, voz da outra parte) e
+  o microfone, mixa os dois e salva em `gravacoes/` na pasta de dados do
+  Painel, com data/hora e sessão no nome do arquivo.
+- Indicador visual com tempo enquanto grava; página Gravações lista,
+  reproduz, exclui e abre a pasta. Nada é enviado para a nuvem.
+- Aviso de consentimento na primeira vez: avisar a outra parte antes de
+  gravar. O Painel nunca grava automaticamente.
+- Se o áudio do sistema não puder ser capturado na máquina, grava só o
+  microfone e avisa na tela.
+
 ## [0.22.35] — Caixa única, disparo protegido, vínculo, áudio e documentos
 
 - **Caixa única** (menu novo): não lidas de todas as sessões abertas,

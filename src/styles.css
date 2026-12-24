@@ -322,3 +322,53 @@ body[data-theme="dark"] .progress-track{background:#303b41}
 .crm-history-item p{margin:5px 0 0;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 @media(max-width:1100px){.crm-panel-grid{grid-template-columns:1fr}.crm-ficha-row{grid-template-columns:120px 1fr}}
 .crm-doc-checklist{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 14px;margin:10px 0}
+
+/* Gravação de chamada (0.22.36) */
+.rec-toggle.is-recording{background:#c74f4f;border-color:#c74f4f;color:#fff;animation:rec-pulse 1.2s ease-in-out infinite}
+@keyframes rec-pulse{0%,100%{opacity:1}50%{opacity:.72}}
+.recording-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;margin-bottom:10px}
+.recording-copy{min-width:0}.recording-copy strong{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.recording-copy small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
+.rec-player{width:100%;margin:0 0 16px}
+body[data-theme="dark"] .recording-copy small{color:#93a7ae}
+
+/* Proposta rápida — calculadora Smart Up (0.22.37). */
+.propcalc-layout{display:grid;grid-template-columns:340px minmax(0,1fr);gap:16px;align-items:start}
+.propcalc-form{padding:6px 20px 18px}
+.propcalc-form .field:first-child{margin-top:18px}
+.propcalc-segmented{display:flex;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:4px}
+.propcalc-segmented button{flex:1;border:0;background:transparent;color:var(--muted);border-radius:6px;padding:8px 6px;font:inherit;font-size:12px;font-weight:650;cursor:pointer;transition:.15s}
+.propcalc-segmented button:hover{color:var(--ink)}
+.propcalc-segmented button.active{background:var(--teal);color:#fff;box-shadow:0 3px 8px rgba(28,130,120,.22)}
+.propcalc-segmented button:disabled{opacity:.4;cursor:not-allowed}
+.propcalc-form-actions{display:flex;justify-content:flex-end;margin-top:4px}
+.propcalc-fonte{margin:14px 0 0;color:var(--muted);font-size:10px;line-height:1.55;border-top:1px solid var(--line);padding-top:12px}
+.propcalc-result{min-width:0}
+.propcalc-result-head{display:flex;align-items:baseline;justify-content:space-between;gap:14px;margin:2px 2px 12px}
+.propcalc-result-head strong{font-size:16px;letter-spacing:-.3px}
+.propcalc-result-head span{color:var(--muted);font-size:11px;text-align:right}
+.propcalc-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.propcalc-copart{padding:18px 20px;position:relative;overflow:hidden}
+.propcalc-copart:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:#71b7a9}
+.propcalc-copart.parcial:before{background:var(--orange)}
+.propcalc-copart-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.propcalc-copart-head h3{margin:0;font-size:13px}
+.propcalc-mensal{font-size:30px;font-weight:700;letter-spacing:-1px;margin:10px 0 2px}
+.propcalc-mensal small{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:0}
+.propcalc-tabela{color:var(--muted);font-size:11px;margin-bottom:4px}
+.propcalc-people{margin:12px 0;border-top:1px solid var(--line)}
+.propcalc-person{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.propcalc-person small{font-size:10px}
+.propcalc-person strong{color:var(--ink)}
+.propcalc-primeira{display:flex;justify-content:space-between;gap:12px;align-items:baseline;background:var(--teal-light);border-radius:9px;padding:10px 12px;font-size:11px;color:var(--ink)}
+.propcalc-primeira strong{font-size:15px;white-space:nowrap}
+.propcalc-explica{margin:12px 0 0;color:var(--muted);font-size:11px;line-height:1.55}
+.propcalc-aviso{margin:16px 0 0}
+.propcalc-resumo{padding:18px 20px;margin-top:16px}
+.propcalc-resumo-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.propcalc-resumo-head h3{margin:0;font-size:13px}
+.propcalc-resumo pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px;line-height:1.6;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:14px;margin:14px 0 0}
+.propcalc-empty{padding:44px 24px}
+body[data-theme="dark"] .propcalc-segmented{background:#162229}
+body[data-theme="dark"] .propcalc-primeira{background:#203a37}
+@media(max-width:1100px){.propcalc-layout{grid-template-columns:1fr}.propcalc-cards{grid-template-columns:1fr}}

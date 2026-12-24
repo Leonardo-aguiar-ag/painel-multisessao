@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, dialog, Menu, Notification, clipboard, Tray, nativeImage, powerSaveBlocker, systemPreferences, shell, screen, nativeTheme, globalShortcut } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, desktopCapturer, safeStorage, dialog, Menu, Notification, clipboard, Tray, nativeImage, powerSaveBlocker, systemPreferences, shell, screen, nativeTheme, globalShortcut } = require('electron');
 const { NsisUpdater } = require('electron-updater');
 const { extractZipSafe } = require('./safe-zip');
 const path = require('node:path');
@@ -15,6 +15,7 @@ const { PROTOCOL: CONVERSATION_PROTOCOL, parseConversationLink, findConversation
 const crmSync = require('./crm-sync');
 const crmPanel = require('./crm-panel');
 const chatTools = require('./chat-tools');
+const { createRecordingStore, MAX_RECORDING_BYTES } = require('./recording-store');
 const panelPlus = require('./panel-plus');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
@@ -2402,6 +2403,63 @@ function createMainWindow() {
   mainWindow.on('focus', updateUnreadBadge);
 }
 
+
+// ---- Gravação de chamada (0.22.36) ----
+// Só a sessão do Painel (defaultSession) ganha loopback: as sessões do
+// WhatsApp têm partições próprias e o compartilhamento de tela delas não
+// muda. O getDisplayMedia do renderer recebe a própria janela como vídeo
+// (descartado) e audio:'loopback' no Windows (voz da outra parte).
+let recordingStore = null;
+function getRecordingStore() {
+  if (!recordingStore) recordingStore = createRecordingStore(dataPath('gravacoes'));
+  return recordingStore;
+}
+function configurePanelMediaCapture() {
+  const panelSession = session.defaultSession;
+  panelSession.setPermissionRequestHandler((contents, permission, callback) => {
+    const isPanel = Boolean(mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents);
+    callback(isPanel && ['media', 'display-capture'].includes(permission));
+  });
+  panelSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
+      const own = sources.find((source) => mainWindow && source.name === mainWindow.getTitle()) || sources[0];
+      if (!own) { callback({}); return; }
+      callback(process.platform === 'win32' ? { video: own, audio: 'loopback' } : { video: own });
+    } catch { callback({}); }
+  }, { useSystemPicker: false });
+}
+ipcMain.handle('recordings:list', withLockGate(() => ({ ok: true, recordings: getRecordingStore().list() })));
+ipcMain.handle('recordings:save', withLockGate((_event, input = {}) => {
+  const base64 = typeof input?.base64 === 'string' ? input.base64 : '';
+  if (!base64 || base64.length > Math.ceil(MAX_RECORDING_BYTES * 1.4)) return { ok: false, reason: 'recording_too_large' };
+  let buffer;
+  try { buffer = Buffer.from(base64, 'base64'); } catch { return { ok: false, reason: 'invalid_recording' }; }
+  const result = getRecordingStore().save({
+    buffer,
+    sessionLabel: String(input?.sessionLabel || '').slice(0, 80),
+    startedAt: String(input?.startedAt || ''),
+    durationSec: Number(input?.durationSec),
+    extension: String(input?.extension || 'webm'),
+    sources: Array.isArray(input?.sources) ? input.sources : []
+  });
+  if (result.ok) logger.info('recording_saved', { sizeBytes: result.recording.sizeBytes, durationSec: result.recording.durationSec, sources: result.recording.sources });
+  return result;
+}));
+ipcMain.handle('recordings:read', withLockGate((_event, storedName) => {
+  const result = getRecordingStore().read(String(storedName || ''));
+  if (!result.ok) return result;
+  const mime = { webm: 'audio/webm', ogg: 'audio/ogg', mp4: 'audio/mp4', m4a: 'audio/mp4', wav: 'audio/wav' }[result.extension] || 'audio/webm';
+  return { ok: true, base64: result.buffer.toString('base64'), mime };
+}));
+ipcMain.handle('recordings:remove', withLockGate((_event, storedName) => getRecordingStore().remove(String(storedName || ''))));
+ipcMain.handle('recordings:open-folder', withLockGate(async () => {
+  const folder = getRecordingStore().folder;
+  try { fs.mkdirSync(folder, { recursive: true }); } catch { return { ok: false, reason: 'folder_failed' }; }
+  const error = await shell.openPath(folder);
+  return error ? { ok: false, reason: 'open_failed' } : { ok: true };
+}));
+
 ipcMain.handle('app:status', () => ({ version: app.getVersion(), secureStorageAvailable: secureStoreAvailable(), localOnly: true, waUserAgent, chromeVersion, maxAccounts: MAX_ACCOUNTS, maxVisibleSessions: MAX_VISIBLE_SESSIONS, viewLayout: { ...viewLayout }, chromeLayout: { ...chromeLayout }, singleInstanceLock: hasSingleInstanceLock, systemTheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', logFilePath: getLogFilePath() }));
 ipcMain.handle('google:status', withLockGate(() => googleCalendar.status()));
 ipcMain.handle('google:configure', withLockGate((_event, clientId, clientSecret) => googleCalendar.configure(clientId, clientSecret)));
@@ -3087,6 +3145,7 @@ app.whenReady().then(() => {
   applyPowerPreference();
   viewLayout = readLayout();
   vaultMemory = readVault() || vaultMemory;
+  configurePanelMediaCapture();
   createMainWindow();
   for (let index = 1; index <= 8; index++) {
     globalShortcut.register(`CommandOrControl+${index}`, () => mainWindow?.webContents.send('global-shortcut', { key: String(index) }));

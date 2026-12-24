@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-src https://web.whatsapp.com; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https:; connect-src 'self'; media-src 'self' blob:; frame-src https://web.whatsapp.com; object-src 'none'; base-uri 'self';">
   <title>Painel Multi-sessão</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -19,7 +19,9 @@
         <button class="nav-item" data-page="unified-inbox" title="Caixa única: não lidas de todas as sessões, priorizadas"><span class="nav-icon">▤</span>Caixa única</button>
         <button class="nav-item" data-page="global-search" title="Busca global de conversas (Ctrl+Shift+F)"><span class="nav-icon">⌕</span>Busca global</button>
         <button class="nav-item" data-page="batch" title="Disparo protegido: lote com travas, espaçamento e não-contatar"><span class="nav-icon">➤</span>Disparo protegido</button>
+        <button class="nav-item" data-page="recordings" title="Gravações de chamadas do WhatsApp"><span class="nav-icon">●</span>Gravações</button>
         <button class="nav-item" data-page="crm" title="CRM: busca, ficha, status, nota, tarefa e cadastro rápido"><span class="nav-icon">▤</span>CRM</button>
+        <button class="nav-item" data-page="proposal-calc" title="Proposta rápida: calculadora Smart Up total e parcial com resumo para WhatsApp"><span class="nav-icon">%</span>Proposta rápida</button>
         <button class="nav-item" data-page="quick-links" title="Links Rápidos"><span class="nav-icon">↗</span>Links Rápidos</button>
         <div id="session-nav" class="session-nav"></div>
         <div id="sidebar-layout-status" class="sidebar-layout-status" hidden>Modo: Computador</div>
@@ -46,7 +48,7 @@
         <button class="btn btn-small" data-action="launch-extension">Usar extensão</button>
         <button class="btn btn-small btn-dark" data-action="back-to-whatsapp">Voltar ao WhatsApp</button>
       </div>
-      <div class="topbar-right"><button class="btn btn-small btn-dark global-whatsapp-back" type="button" data-action="back-to-whatsapp" title="Fechar pop-up e voltar para o WhatsApp">Voltar ao WhatsApp</button><button class="btn btn-small command-open" type="button" data-action="sales-open-command" title="Abrir paleta de comandos (Ctrl+K)">⌘ Comandos</button><select id="quick-session-switch" class="quick-session-switch" aria-label="Trocar de WhatsApp"><option value="">Trocar WhatsApp…</option></select><button class="btn btn-small" type="button" data-action="open-phone-dialog">Abrir conversa</button><button class="btn btn-small" type="button" data-action="quick-replies" title="Respostas rápidas com templates do CRM (Ctrl+Shift+R)">Respostas rápidas</button><button id="theme-toggle" class="btn btn-small theme-toggle" type="button" data-action="toggle-theme" aria-label="Ativar tema escuro">☾ Escuro</button><span class="mode-pill"><i></i>LOCAL</span><button class="avatar" title="Perfil local">V</button><button id="topbar-toggle" class="btn btn-small topbar-toggle" type="button" data-action="toggle-topbar" aria-expanded="true">⌃ Recolher barra superior</button></div></header>
+      <div class="topbar-right"><button class="btn btn-small btn-dark global-whatsapp-back" type="button" data-action="back-to-whatsapp" title="Fechar pop-up e voltar para o WhatsApp">Voltar ao WhatsApp</button><button class="btn btn-small command-open" type="button" data-action="sales-open-command" title="Abrir paleta de comandos (Ctrl+K)">⌘ Comandos</button><select id="quick-session-switch" class="quick-session-switch" aria-label="Trocar de WhatsApp"><option value="">Trocar WhatsApp…</option></select><button id="rec-toggle" class="btn btn-small rec-toggle" type="button" data-action="rec-toggle" title="Gravar o áudio da chamada do WhatsApp (sistema + microfone)">● Gravar chamada</button><button class="btn btn-small" type="button" data-action="open-phone-dialog">Abrir conversa</button><button class="btn btn-small" type="button" data-action="quick-replies" title="Respostas rápidas com templates do CRM (Ctrl+Shift+R)">Respostas rápidas</button><button id="theme-toggle" class="btn btn-small theme-toggle" type="button" data-action="toggle-theme" aria-label="Ativar tema escuro">☾ Escuro</button><span class="mode-pill"><i></i>LOCAL</span><button class="avatar" title="Perfil local">V</button><button id="topbar-toggle" class="btn btn-small topbar-toggle" type="button" data-action="toggle-topbar" aria-expanded="true">⌃ Recolher barra superior</button></div></header>
       <div id="page-content" class="page-content"></div>
     </main>
   </div>
@@ -58,6 +60,9 @@
   <script src="crm-panel.js"></script>
   <script src="panel-plus.js"></script>
   <script src="chat-tools.js"></script>
+  <script src="call-recorder.js"></script>
+  <script src="proposal-calc-data.js"></script>
+  <script src="proposal-calc.js"></script>
   <script src="sales-tools.js"></script>
   <script src="task-views.js"></script>
   <script src="productivity.js"></script>
