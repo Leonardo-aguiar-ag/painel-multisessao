@@ -2070,7 +2070,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   // Dentro do diálogo de respostas rápidas, 1-4 insere o template.
-  if (/^[1-4]$/.test(event.key) && document.querySelector('.quick-reply-list') && !(event.target instanceof Element && event.target.closest('input, textarea, select'))) {
+  if (/^[1-8]$/.test(event.key) && document.querySelector('.quick-reply-list') && !(event.target instanceof Element && event.target.closest('input, textarea, select'))) {
     const item = window.chatTools?.listTemplates().find((template) => template.atalho === event.key);
     if (item) { event.preventDefault(); void insertQuickReply(item.id); }
   }

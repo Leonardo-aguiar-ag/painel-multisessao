@@ -3,22 +3,20 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const chatTools = require('../src/chat-tools');
 
-test('templates do CRM: 4 etapas, placeholders, sem valor inventado', () => {
+test('item7: respostas rápidas sem saudação, proposta/rede/clube, sem valor inventado', () => {
   const templates = chatTools.listTemplates({ name: 'Marilene Pereira', city: 'Caieiras' });
-  assert.deepEqual(templates.map((t) => t.id), ['triagem', 'proposta-smart-up', 'objecao-preco', 'fechamento']);
-  assert.match(templates[0].texto, /Olá Marilene, tudo bem\?/);
-  assert.match(templates[0].texto, /Caieiras/);
-  assert.match(templates[1].texto, /\[preencher valor por pessoa\]/);
-  assert.match(templates[1].texto, /Coparticipação total/);
-  assert.match(templates[1].texto, /Coparticipação parcial/);
-  assert.doesNotMatch(templates[1].texto, /R\$\s?\d/);
-  assert.match(templates[2].texto, /prova social verdadeira/);
-  assert.match(templates[3].texto, /total ou a parcial/);
+  assert.deepEqual(templates.map((t) => t.id), ['triagem', 'triagem-cnpj', 'proposta-smart-up', 'rede', 'clube', 'documentos', 'fechamento', 'followup-curto']);
+  for (const tpl of templates) assert.doesNotMatch(tpl.texto, /^(Olá|Bom dia|Boa noite)/);
+  assert.match(templates[0].texto, /Marilene, pra eu simular/);
+  assert.match(templates[2].texto, /\[preencher total\]/);
+  assert.match(templates[3].texto, /Caieiras/);
+  assert.match(templates[4].texto, /TotalPass é à parte, a partir de R\$ 69,90/);
+  assert.match(templates[7].texto, /encerro aqui e passo a proposta pra outro cliente/);
 });
 
-test('template sem nome e nome-numero nao inventa saudacao', () => {
-  assert.match(chatTools.templateText('triagem'), /^Olá, tudo bem\?/);
-  assert.match(chatTools.templateText('triagem', { name: '+55 11 94675-3430' }), /^Olá, tudo bem\?/);
+test('template sem nome e nome-numero nao inventa nome', () => {
+  assert.match(chatTools.templateText('triagem'), /^pra eu simular/);
+  assert.match(chatTools.templateText('triagem', { name: '+55 11 94675-3430' }), /^pra eu simular/);
   assert.equal(chatTools.templateText('inexistente'), '');
 });
 

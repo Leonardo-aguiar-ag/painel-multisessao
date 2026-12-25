@@ -1,5 +1,29 @@
 # Changelog — Painel Multi-sessão
 
+## [0.22.38] — Itens 2,3,5,6,7,8,9,10
+
+- **2 Alerta lead novo do anúncio:** código de campanha (SM1/OF1/LEAD1/
+  SITE1/RMKT1/NT1) na mensagem/etiqueta vira notificação prioritária
+  "Lead novo RMKT1", sem esperar o throttle genérico.
+- **3 Etiqueta automática por campanha:** lead com código completa
+  Cliente Tráfego pago + campanha + Atendimento no evento do CRM e a
+  caixa única mostra as etiquetas que faltam. Sem código, nada inventado.
+- **5 Gravação:** botão "Testar gravação" com diagnóstico (Windows/
+  loopback, MediaRecorder, formato, microfone) e passo do teste real.
+- **6 Caixa única sem travar:** sessões coletadas em paralelo com
+  timeout de 2,5s por sessão; sessão travada é pulada e avisada.
+- **7 Respostas rápidas:** 8 templates sem saudação (triagem, CNPJ,
+  proposta total/parcial, rede, clube+TotalPass à parte, documentos,
+  fechamento, follow-up curto), inserir sem enviar.
+- **8 Calculadora na conversa:** "Inserir na conversa" joga o resumo
+  Smart Up no campo da conversa aberta, sem enviar.
+- **9 Aviso quando WhatsApp cair:** transição conectado→QR/erro/
+  restrito gera notificação uma vez (dedupe 10 min).
+- **10 Backup das conversas:** snapshot diário local das conversas
+  observadas em `conversas-backup/` (retenção 30 dias), além do backup
+  cifrado já existente. Não é o histórico completo do WhatsApp.
+- Release Windows automática ao subir versão na main.
+
 ## [0.22.37] — Proposta rápida: calculadora Smart Up
 
 - Novo menu **Proposta rápida**: cidade/praça, idades (uma ou mais vidas)

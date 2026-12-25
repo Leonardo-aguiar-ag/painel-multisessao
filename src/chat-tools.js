@@ -26,36 +26,29 @@
   }
 
   function listTemplates(options = {}) {
+    // Item 7 (0.22.38): sem saudação, direto ao ponto, pronto para
+    // inserir (nunca envia sozinho). Valor/rede nunca inventados:
+    // proposta/rede saem com [preencher] ou da calculadora.
     const nome = firstName(options.name);
-    const ola = nome ? `Olá ${nome}, tudo bem?` : 'Olá, tudo bem?';
     const cidade = String(options.city || '').trim().slice(0, 80);
+    const quem = nome ? `${nome}, ` : '';
     return [
-      {
-        id: 'triagem', etapa: 'Triagem', titulo: 'Triagem — cidade e idades', atalho: '1',
-        texto: `${ola} Sou o Leonardo, consultor Hapvida NotreDame. Para montar sua simulação certinha, me confirma só duas coisas: `
-          + (cidade ? `você mora em ${cidade}, certo? E quais` : 'em qual cidade você mora e quais')
-          + ' as idades de quem vai entrar no plano?'
-      },
-      {
-        id: 'proposta-smart-up', etapa: 'Proposta', titulo: 'Proposta Smart Up — total e parcial', atalho: '2',
-        texto: `${ola} Montei sua simulação no Smart Up, que é o plano completo (consultas, exames, cirurgia simples e internação, respeitando as carências, com rede própria e clube de benefícios).`
-          + '\n\nCoparticipação total: [preencher valor por pessoa] por pessoa, total de [preencher total]/mês. Nessa opção a mensalidade é menor e você paga uma coparticipação quando usa consultas e exames.'
-          + '\nCoparticipação parcial: [preencher valor por pessoa] por pessoa, total de [preencher total]/mês. A mensalidade é um pouco maior e a coparticipação no uso é bem menor.'
-          + (cidade ? `\n\nA rede perto de ${cidade} eu te mando em seguida.` : '')
-          + '\n\nO que achou? Cabe no seu orçamento?'
-      },
-      {
-        id: 'objecao-preco', etapa: 'Objeção', titulo: 'Objeção de preço', atalho: '3',
-        texto: `${ola} Entendo você olhar o preço — é um investimento mensal da família. Só um ponto: a gente não é uma empresa comum que só vende e some; eu acompanho você na escolha da rede, na carência e no pós-venda.`
-          + '\n[prova social verdadeira: citar um caso real seu, ex.: família atendida na mesma cidade — sem inventar depoimento]'
-          + '\nSendo bem direto: não é o plano mais barato, e é de propósito. Vale investir um pouco mais para ter rede própria e atendimento de verdade quando precisar.'
-          + '\n\nQuer que eu ajuste a simulação para caber melhor no orçamento, ou prefere manter essa cobertura?'
-      },
-      {
-        id: 'fechamento', etapa: 'Fechamento', titulo: 'Fechamento — total ou parcial', atalho: '4',
-        texto: `${ola} Fechando então: você prefere a coparticipação total ou a parcial?`
-          + '\nMe confirma a opção que eu já transfiro para a digitação do contrato e te passo os próximos passos.'
-      }
+      { id: 'triagem', etapa: 'Triagem', titulo: 'Triagem — cidade e idades', atalho: '1',
+        texto: `${quem}pra eu simular certinho, me passa sua cidade e as idades de quem entraria no plano?` },
+      { id: 'triagem-cnpj', etapa: 'Triagem', titulo: 'Triagem — CNPJ/auxílio', atalho: '2',
+        texto: `${quem}você tem CNPJ ou MEI ativo? E recebe algum auxílio do governo, é pensionista ou servidor concursado?` },
+      { id: 'proposta-smart-up', etapa: 'Proposta', titulo: 'Proposta Smart Up — total e parcial', atalho: '3',
+        texto: `${quem}montei no Smart Up, plano completo com rede própria e clube de benefícios.\nCoparticipação total: [preencher total]/mês — mensalidade menor, paga coparticipação quando usa.\nCoparticipação parcial: [preencher total]/mês — mensalidade um pouco maior, coparticipação bem menor no uso.\nQual cabe melhor pra você, a total ou a parcial?` },
+      { id: 'rede', etapa: 'Proposta', titulo: 'Rede perto de você', atalho: '4',
+        texto: `${quem}a rede perto de ${cidade || '[preencher bairro/cidade]'} é: [preencher hospitais/centros próximos, com endereço]. Te mando o PDF com a rede completa também.` },
+      { id: 'clube', etapa: 'Proposta', titulo: 'Clube de benefícios + TotalPass', atalho: '5',
+        texto: `${quem}além da cobertura, você tem o clube de benefícios Hapvida NotreDame, com descontos em parceiros de saúde e bem-estar. Academia pelo TotalPass é à parte, a partir de R$ 69,90/mês, não está incluso na mensalidade.` },
+      { id: 'documentos', etapa: 'Fechamento', titulo: 'Documentos para fechar', atalho: '6',
+        texto: `${quem}pra fechar, me manda foto do documento com CPF e de um comprovante de endereço. Manda um de cada vez que eu vou conferindo.` },
+      { id: 'fechamento', etapa: 'Fechamento', titulo: 'Fechamento — total ou parcial', atalho: '7',
+        texto: `${quem}fechando então: total ou parcial? Me confirma que eu transfiro pra digitação do contrato.` },
+      { id: 'followup-curto', etapa: 'Follow-up', titulo: 'Follow-up curto e direto', atalho: '8',
+        texto: `${quem}se não quiser seguir, me fala que eu encerro aqui e passo a proposta pra outro cliente.` }
     ];
   }
 
