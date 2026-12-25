@@ -5,7 +5,7 @@
 // normaliza o que foi observado com segurança no DOM/título da sessão.
 (() => {
   const DEFAULT_CRM_URL = 'https://crm-recuperacao.vercel.app/api/meta-alerts?action=painel-sync';
-  const CAMPAIGNS = Object.freeze(['SM1', 'OF1', 'LEAD1', 'SITE1']);
+  const CAMPAIGNS = Object.freeze(['SM1', 'OF1', 'LEAD1', 'SITE1', 'RMKT1', 'NT1']);
   const EVENT_TYPES = Object.freeze(['message_new', 'label_status', 'history', 'followup_due']);
   const FOLLOWUP_AFTER_MS = 2.5 * 60 * 60 * 1000; // 2h30 sem resposta
   const MAX_PREVIEW = 240;
@@ -129,7 +129,7 @@
       const upper = label.toUpperCase();
       if (CAMPAIGNS.includes(upper)) return upper;
     }
-    const match = String(preview || '').match(/\b(SM1|OF1|LEAD1|SITE1)\b/i);
+    const match = String(preview || '').match(/\b(SM1|OF1|LEAD1|SITE1|RMKT1|NT1)\b/i);
     return match ? match[1].toUpperCase() : '';
   }
 

@@ -189,13 +189,13 @@
   }
 
   // ================= Itens 1 e 11: caixa única + busca =================
-  const CAMPAIGN_CODES = Object.freeze(['SM1', 'OF1', 'LEAD1', 'SITE1', 'RMKT1']);
+  const CAMPAIGN_CODES = Object.freeze(['SM1', 'OF1', 'LEAD1', 'SITE1', 'RMKT1', 'NT1']);
   function detectCampaignCode(labels, preview) {
     for (const label of Array.isArray(labels) ? labels : []) {
       const upper = cleanText(label, 60).toUpperCase();
       if (CAMPAIGN_CODES.includes(upper)) return upper;
     }
-    const match = String(preview || '').match(/\b(SM1|OF1|LEAD1|SITE1|RMKT1)\b/i);
+    const match = String(preview || '').match(/\b(SM1|OF1|LEAD1|SITE1|RMKT1|NT1)\b/i);
     return match ? match[1].toUpperCase() : '';
   }
   function statusFromLabels(labels) {
@@ -229,7 +229,9 @@
       tipo: link?.tipo || '',
       crmNome: cleanText(link?.nome, 120),
       cidade: cleanText(link?.cidade, 80),
-      status, codigo, isLeadNovo
+      status, codigo, isLeadNovo,
+      // Item 3: etiquetas que faltam para lead de anúncio (aplicar no WhatsApp/CRM).
+      missingLabels: codigo ? ['Cliente Tráfego pago', codigo, 'Atendimento'].filter((l) => !labels.some((h) => stripAccents(h) === stripAccents(l))) : []
     };
   }
 

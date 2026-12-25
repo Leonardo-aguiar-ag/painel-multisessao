@@ -17,6 +17,7 @@ const crmPanel = require('./crm-panel');
 const chatTools = require('./chat-tools');
 const { createRecordingStore, MAX_RECORDING_BYTES } = require('./recording-store');
 const panelPlus = require('./panel-plus');
+const panelItems = require('./panel-items');
 const { cleanBackupResponses, cleanBackupReminders, cleanBackupActivity, cleanBackupLeads, cleanBackupNotes, cleanProductivityItems, BACKUP_DATA_FORMAT, BACKUP_VERSION, BACKUP_MAX_ENCRYPTED_BYTES, BACKUP_SNAPSHOT_FILE, cleanBackupAccount, cleanCookieGroups, cleanSessionStorageEntry, cleanQuickLinks, cleanQuickLinkGroups, cleanAutomationRules, cleanShortcuts, cleanStringList, cleanLayoutPresets, cleanAppPreferences, cleanViewLayout, normalizeBackupData, mergeBackupAccounts } = require('./backup-format');
 const { recoveryDelay, canRecover, isTransientNavigationError, safeReadClipboardText, sampleFrameDarkness, isLikelyBlankFrame, isConversationPaneBlank, describeConversationBlank, boundsEqual, shouldSwitchToDesktopOnUrlPaste, shouldRefreshAfterLongUrlPaste, shouldCheckBlankPaneAfterUrlPaste, isHttpUrl, isLongHttpUrl, decideBlankPaneAction, attributeMemoryByPid, buildWhatsAppHealthCheckScript, decideWhatsAppHealth, restoreSessionsInBatches } = require('./session-health');
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -111,6 +112,7 @@ const whatsappNotificationFingerprints = new Map();
 // quem dispara a notificação do SO, então precisa saber quais perfis estão
 // silenciados (a preferência continua editável na Inbox unificada).
 const mutedNotificationAccountIds = new Set();
+const sessionDropAlertAt = new Map();
 const lastOsNotificationAt = new Map();
 const crmObservedChats = new Map(); // `${accountId}|${phone}` -> estado observado
 const crmSentEventKeys = new Map();
@@ -729,7 +731,7 @@ async function observeChatsForCrm(accountId, view) {
       }
       continue;
     }
-    const labels = crmSync.cleanLabels(chat.labels);
+    const labels = panelItems.desiredLabels(crmSync.cleanLabels(chat.labels), chat.preview).desired; // item 3: completa Cliente Tráfego pago + campanha + Atendimento
     const preview = crmSync.truncatePreview(chat.preview);
     const direction = chat.direction === 'out' ? 'out' : 'unknown';
     const key = `${accountId}|${phone}`;
@@ -837,9 +839,11 @@ function publishSessionStatus(accountId, state, detail, notifyUser = false) {
   const payload = { accountId, state, detail: cleanDetail, updatedAt: new Date().toISOString(), alert: Boolean(notifyUser && changed) };
   sessionStatuses.set(accountId, payload);
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('session-status', payload);
-  if (payload.alert && Notification.isSupported() && mainWindow && !mainWindow.isDestroyed() && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
+  const drop = panelItems.sessionDropAlert({ previousState: previous?.state, state, accountLabel: readAccounts().find((item) => item.id === accountId)?.label, lastAlertAt: sessionDropAlertAt.get(accountId) || 0 });
+  if (drop) sessionDropAlertAt.set(accountId, drop.at);
+  if ((payload.alert || drop) && Notification.isSupported() && mainWindow && !mainWindow.isDestroyed() && (!mainWindow.isFocused() || mainWindow.isMinimized())) {
     const label = readAccounts().find((item) => item.id === accountId)?.label || 'Perfil WhatsApp';
-    const notification = new Notification({ title: 'Alerta de sessão WhatsApp', body: `${label}: ${payload.detail}` });
+    const notification = new Notification(drop ? { title: drop.title, body: drop.body } : { title: 'Alerta de sessão WhatsApp', body: `${label}: ${payload.detail}` });
     notification.on('click', () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -894,10 +898,11 @@ async function inspectWhatsAppStatus(accountId, view) {
         whatsappNotificationFingerprints.set(accountId, seen);
         const payload = { id: `whatsapp:${Date.now()}:${crypto.randomUUID()}`, type: 'whatsapp', severity: 'info', title: `${contact} · ${label}`, detail: message, accountId, accountLabel: label, contact, message, createdAt: new Date().toISOString(), read: false, archived: false };
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('whatsapp-notification', payload);
+        const leadAlert = panelItems.classifyLeadAlert({ accountId, contact, message, labels: chat.labels });
         if (Notification.isSupported() && (!mainWindow || !mainWindow.isFocused() || mainWindow.isMinimized())
-          && crmSync.shouldNotifyNewMessage({ muted: mutedNotificationAccountIds.has(accountId), lastNotifiedAt: lastOsNotificationAt.get(accountId) })) {
+          && (leadAlert.isLead || crmSync.shouldNotifyNewMessage({ muted: mutedNotificationAccountIds.has(accountId), lastNotifiedAt: lastOsNotificationAt.get(accountId) }))) {
           lastOsNotificationAt.set(accountId, Date.now());
-          const notification = new Notification({ title: `${label} · nova mensagem`, body: `${contact}: ${message}` });
+          const notification = new Notification({ title: leadAlert.isLead ? leadAlert.title : `${label} · nova mensagem`, body: `${contact}: ${message}` });
           notification.on('click', () => { showMainWindow(); mainWindow?.webContents.send('unread-open', accountId); });
           notification.show();
         }
@@ -1672,25 +1677,42 @@ async function openConversationByPhone(accountId, phoneValue, textValue = '') {
 // é aberta só para buscar; ela volta em `skippedSessions` para a tela
 // avisar. Somente leitura: nenhum clique/envio nesta etapa.
 async function collectLoadedChats() {
+  // Item 6: paralelo com timeout por sessão — sessão travada é pulada,
+  // nunca trava a caixa única/busca.
   const accounts = readAccounts();
-  const sessions = [];
+  const open = [];
   const skippedSessions = [];
   for (const account of accounts) {
     const view = waViews.get(account.id);
-    if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) {
-      skippedSessions.push(account.label);
-      continue;
-    }
-    try {
-      const chats = await view.webContents.executeJavaScript(chatTools.buildChatListScript());
-      sessions.push({
-        accountId: account.id, accountLabel: account.label,
-        sessionState: sessionStatuses.get(account.id)?.state || 'idle',
-        chats: Array.isArray(chats) ? chats : []
-      });
-    } catch { skippedSessions.push(account.label); }
+    if (!view || view.webContents.isDestroyed() || view.webContents.isLoading()) skippedSessions.push(account.label);
+    else open.push({ account, view });
   }
-  return { sessions, skippedSessions };
+  const { results, skipped } = await panelItems.collectWithTimeout(open, async ({ account, view }) => {
+    const chats = await view.webContents.executeJavaScript(chatTools.buildChatListScript());
+    return {
+      accountId: account.id, accountLabel: account.label,
+      sessionState: sessionStatuses.get(account.id)?.state || 'idle',
+      chats: Array.isArray(chats) ? chats : []
+    };
+  }, { timeoutMs: 2500, concurrency: 4 });
+  for (const item of skipped) skippedSessions.push(item.item.account.label);
+  void writeConversationBackup(results); // item 10, diário, sem travar a tela
+  return { sessions: results, skippedSessions };
+}
+let lastConversationBackupDay = '';
+async function writeConversationBackup(sessions) {
+  try {
+    const backup = panelItems.buildConversationBackup(sessions);
+    if (!backup.totalChats) return;
+    const day = backup.createdAt.slice(0, 10);
+    if (day === lastConversationBackupDay) return;
+    lastConversationBackupDay = day;
+    const dir = dataPath('conversas-backup');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(path.join(dir, panelItems.conversationBackupFilename()), JSON.stringify(backup, null, 2), 'utf8');
+    const names = await fs.promises.readdir(dir);
+    for (const old of panelItems.pruneBackupFiles(names, 30)) await fs.promises.unlink(path.join(dir, old)).catch(() => {});
+  } catch (error) { logger.warn('conversation_backup_failed', { error: error?.message || String(error) }); }
 }
 // Busca ampliada (item 11): nome/telefone/cidade/campanha/status/
 // etiqueta/palavra, com vínculo manual enriquecendo cidade/status.

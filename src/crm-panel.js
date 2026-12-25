@@ -12,7 +12,7 @@
   const DEFAULT_PANEL_API_URL = 'https://crm-recuperacao.vercel.app/api/painel-crm';
   const ACTIONS = Object.freeze(['buscar', 'ficha', 'status', 'nota', 'tarefa', 'criar']);
   const STATUSES = Object.freeze(['Em Atendimento', 'Em Negociação', 'Perfil Inválido', 'Convertido']);
-  const CAMPAIGNS = Object.freeze(['SM1', 'OF1', 'LEAD1', 'SITE1']);
+  const CAMPAIGNS = Object.freeze(['SM1', 'OF1', 'LEAD1', 'SITE1', 'RMKT1', 'NT1']);
   const TIPOS = Object.freeze(['lead', 'cliente']);
   const MAX_RESULTS = 50;
   const MAX_HISTORY = 50;
@@ -346,7 +346,7 @@
     invalid_date: 'Data inválida. Confira dia, mês e horário.',
     nome_required: 'Informe o nome do lead.',
     cidade_required: 'Informe a cidade do lead.',
-    invalid_campaign: 'Campanha inválida. Use SM1, OF1, LEAD1, SITE1 ou deixe sem campanha.',
+    invalid_campaign: 'Campanha inválida. Use SM1, OF1, LEAD1, SITE1, RMKT1, NT1 ou deixe sem campanha.',
     invalid_action: 'Ação do CRM desconhecida.',
     timeout: 'O CRM demorou para responder. Tente de novo.',
     network_error: 'Não foi possível falar com o CRM. Confira a conexão e tente de novo.',

@@ -268,7 +268,7 @@
       </div>
       ${avisos}
       <section class="card propcalc-resumo">
-        <div class="propcalc-resumo-head"><h3>Resumo para o WhatsApp</h3><button class="btn btn-primary btn-small" type="button" data-action="propcalc-copy">Copiar resumo</button></div>
+        <div class="propcalc-resumo-head"><h3>Resumo para o WhatsApp</h3><button class="btn btn-small" type="button" data-action="propcalc-insert" title="Insere o resumo no campo da conversa aberta, sem enviar">Inserir na conversa</button><button class="btn btn-primary btn-small" type="button" data-action="propcalc-copy">Copiar resumo</button></div>
         <pre id="propcalc-resumo-texto">${esc(resumoWhatsApp(r))}</pre>
       </section>`;
   }
@@ -329,6 +329,16 @@
       persistForm();
       deps?.render?.();
       document.querySelector('#propcalc-idades')?.focus();
+      return true;
+    }
+    if (action === 'propcalc-insert') {
+      // Item 8: calculadora dentro da conversa — insere sem enviar.
+      const texto = resumoWhatsApp(currentResult());
+      if (!texto) { toast('Nada para inserir: confira a simulação primeiro.', 'warn'); return true; }
+      const accountId = deps?.state?.selectedAccountId || '';
+      if (!accountId) { toast('Abra a conversa do cliente numa sessão primeiro.', 'warn'); return true; }
+      const result = await window.panelApi.chats.insertReply(accountId, texto).catch(() => null);
+      toast(result?.ok ? 'Resumo inserido na conversa. Confira e envie você.' : 'Não inseriu: abra a conversa do cliente e tente de novo.', result?.ok ? '' : 'error');
       return true;
     }
     if (action === 'propcalc-copy') {

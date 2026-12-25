@@ -199,7 +199,7 @@
       ? `<div class="notice"><span class="notice-icon">●</span><div><strong>Gravando agora — <span id="rec-live-time">${formatDuration(elapsedSec())}</span></strong>Sessão ${esc(session.label)} · fontes: ${esc(session.sources.join(' + '))}. Clique em Parar na barra superior para salvar.</div></div>`
       : '';
     return `${deps.heading('CHAMADAS DO WHATSAPP', 'Gravações de chamadas', 'Gravação manual do áudio da chamada (sistema + microfone), salva só neste computador. Avise a outra parte antes de gravar.',
-      `<button class="btn" data-action="rec-open-folder">Abrir pasta</button><button class="btn ${session ? 'btn-danger' : 'btn-primary'}" data-action="rec-toggle">${session ? `■ Parar ${formatDuration(elapsedSec())}` : '● Gravar chamada'}</button>`)}
+      `<button class="btn" data-action="rec-diagnose">Testar gravação</button><button class="btn" data-action="rec-open-folder">Abrir pasta</button><button class="btn ${session ? 'btn-danger' : 'btn-primary'}" data-action="rec-toggle">${session ? `■ Parar ${formatDuration(elapsedSec())}` : '● Gravar chamada'}</button>`)}
       ${live}
       <audio id="rec-player" class="rec-player" controls hidden></audio>
       ${recordings === null ? '<div class="card empty-state">Carregando gravações…</div>'
@@ -207,6 +207,19 @@
   }
 
   async function handleAction(action, button, state) {
+    if (action === 'rec-diagnose') {
+      // Item 5: diagnóstico honesto; teste real de chamada é no Windows.
+      let mic = 'prompt';
+      try { mic = (await navigator.permissions?.query?.({ name: 'microphone' }))?.state || 'prompt'; } catch { mic = 'prompt'; }
+      const { mime } = pickMimeType((type) => window.MediaRecorder?.isTypeSupported?.(type));
+      const diag = window.panelItems?.recordingDiagnostics({
+        platform: /win/i.test(navigator.platform || '') ? 'win32' : (navigator.platform || ''),
+        hasMediaRecorder: Boolean(window.MediaRecorder), mime, micPermission: mic
+      });
+      const lines = (diag?.checks || []).map((c) => `${c.ok ? '✓' : '!'} ${c.label}: ${c.detail}`).join('\n');
+      deps.openDialog(`<h2>Teste de gravação</h2><pre>${esc(lines)}</pre><p>${esc(diag?.manualTest || '')}</p><div class="dialog-actions"><button class="btn btn-primary" data-action="close-dialog">Fechar</button></div>`);
+      return true;
+    }
     if (action === 'rec-consent-accept') {
       try { localStorage.setItem(CONSENT_KEY, 'true'); } catch { /* aviso reaparece na próxima */ }
       deps.closeDialog();
