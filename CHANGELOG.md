@@ -1,203 +1,91 @@
 # Changelog — Painel Multi-sessão
 
-## [0.22.38] — Itens 2,3,5,6,7,8,9,10
+## [0.23.1] — memória otimizada + indicador Minitela
 
-- **2 Alerta lead novo do anúncio:** código de campanha (SM1/OF1/LEAD1/
-  SITE1/RMKT1/NT1) na mensagem/etiqueta vira notificação prioritária
-  "Lead novo RMKT1", sem esperar o throttle genérico.
-- **3 Etiqueta automática por campanha:** lead com código completa
-  Cliente Tráfego pago + campanha + Atendimento no evento do CRM e a
-  caixa única mostra as etiquetas que faltam. Sem código, nada inventado.
-- **5 Gravação:** botão "Testar gravação" com diagnóstico (Windows/
-  loopback, MediaRecorder, formato, microfone) e passo do teste real.
-- **6 Caixa única sem travar:** sessões coletadas em paralelo com
-  timeout de 2,5s por sessão; sessão travada é pulada e avisada.
-- **7 Respostas rápidas:** 8 templates sem saudação (triagem, CNPJ,
-  proposta total/parcial, rede, clube+TotalPass à parte, documentos,
-  fechamento, follow-up curto), inserir sem enviar.
-- **8 Calculadora na conversa:** "Inserir na conversa" joga o resumo
-  Smart Up no campo da conversa aberta, sem enviar.
-- **9 Aviso quando WhatsApp cair:** transição conectado→QR/erro/
-  restrito gera notificação uma vez (dedupe 10 min).
-- **10 Backup das conversas:** snapshot diário local das conversas
-  observadas em `conversas-backup/` (retenção 30 dias), além do backup
-  cifrado já existente. Não é o histórico completo do WhatsApp.
-- Release Windows automática ao subir versão na main.
+- Padrão econômico de memória (migração `memoryPolicyVersion` 3, só para
+  quem nunca configurou hibernação): perfil inativo há 15 min destrói o
+  renderer e recarrega logado ao focar — a sessão do WhatsApp não cai
+  (cookies/storage persistem). Perfil com não lidas, notificação nos
+  últimos 10 min, chamada aberta ou QR/carregando/erro nunca hiberna.
+  Configurável em Configurações > Hibernação de sessões e memória
+  (0 = desligado; desligar depois da migração é respeitado).
+- `backgroundThrottling` dinâmico: perfil visível sem throttle, inativo
+  com throttle (timers desaceleram; websocket e contador de não lidas
+  pelo título continuam). Health-check adaptativo: 7 s visível, 15 s
+  inativo, 30 s com a janela oculta. Guardas de inatividade/memória de
+  15 s para 30 s; reconciliação de limites de 500 ms para 1 s, pulando
+  janela oculta/minimizada.
+- Cache do Chromium limitado por switches de boot (disco 64 MB, mídia
+  32 MB; serviços não usados desligados) e limpeza leve do cache da
+  partição de perfil suspenso acima do limite configurável
+  (`cacheLimitMb`, padrão 96 MB, 0 = nunca; não apaga cookies/storage).
+- Indicador "Minitela: ligada/desligada" no rodapé da barra lateral e na
+  bandeja: ligada = `%LOCALAPPDATA%\minitela-leo\painel.json` gravado há
+  menos de 60 s (heartbeat de 30 s junto ao exportador). Não afirma que
+  o app da Minitela leu o arquivo.
+- Novo módulo puro `src/memory-policy.js` com testes; `check` passa a
+  cobrir `memory-policy.js` e `minitela-export.js`.
 
-## [0.22.37] — Proposta rápida: calculadora Smart Up
+## [0.23.0] — Fase 1 do roadmap (auditoria + segurança + atalhos + notificações + hibernação + backup + disclaimer + self-healing + soft reload)
 
-- Novo menu **Proposta rápida**: cidade/praça, idades (uma ou mais vidas)
-  e PF/PJ/MEI geram o Smart Up com coparticipação **total e parcial** —
-  valor por pessoa (com faixa etária), total do mês e 1ª mensalidade.
-- Preços somente da tabela do CRM (`praca-prices.json`, dezembro/2026),
-  extraídos para `src/proposal-calc-data.js` (1.460 valores conferidos
-  contra a fonte). Praça/combinação sem tabela (ex.: Fortaleza, Goiânia,
-  SJC, RJ empresarial, PF apartamento, 30+ vidas) **não recebe estimativa**:
-  a tela diz que não tem tabela e manda cotar no CRM/NotreOne.
-- Cobertura: SP capital, Santos, Campinas, Jundiaí, Mogi das Cruzes, São
-  Bernardo do Campo, Sorocaba e Americana (PF enfermaria; PJ/MEI 1 vida e
-  2–29 vidas, enfermaria e apartamento) e Rio de Janeiro PF (Smart Rio,
-  enfermaria).
-- Regras do cotador do CRM: **75% OFF na 1ª mensalidade só empresarial
-  SP/RJ, 1–29 vidas, até 31/12/2026** (desliga sozinho fora da janela);
-  desconto família PF de 7% com 2+ vidas já no valor, com tabela cheia ao
-  lado; aviso de criança de 0–8 anos sozinha em SP.
-- Botão **Copiar resumo**: texto pronto para colar no WhatsApp, sem
-  saudação, valores escritos, total e parcial explicados em uma linha
-  cada, fidelidade de 12 meses. Nada é enviado automaticamente.
-- A calculadora padrão continua aritmética; o cartão dela agora aponta
-  para a Proposta rápida. Sessões, caixa única, disparo protegido e
-  gravação de chamadas intactos.
+- Auditoria de segurança do Electron (item 1): revisão de permissões de
+  manifesto de extensões antes de importar/carregar (com bloqueio e aviso
+  ao usuário), allowlist de hosts confiáveis para o feed de atualização,
+  sanitização das opções da janela de chamada e injeção opcional de
+  CSP/headers nas respostas do WhatsApp Web (desligada por padrão —
+  `WA_RESPONSE_HEADERS_ENABLED = false` — até teste de regressão manual);
+  checklist e decisões em `docs/seguranca-electron.md`.
+- Atalhos de teclado Ctrl+1 a Ctrl+8 para trocar de sessão (item 3),
+  mantendo Ctrl+Shift+1–8 como alias; atalhos configuráveis continuam no
+  editor existente.
+- Notificações agrupadas por conta (item 3): com "Agrupar notificações por
+  conta" ativo, mensagens novas próximas (debounce de 2,5 s) viram um único
+  resumo ("3 novas mensagens na conta Vendas" / "5 novas mensagens em 2
+  conversas"); sem agrupamento, o comportamento atual não muda. Modo
+  silencioso por conta: silencia a notificação de SO das mensagens novas
+  daquela conta, mantendo contador de não lidas, badge e central de
+  notificações.
+- Hibernação de sessões em níveis (item 8): `hibernateAfterMinutes`
+  (0–1440, 0 = desligado) e `hibernateDestroy`. Nível leve oculta a vista
+  sem destruir o renderer (a sessão segue viva em segundo plano e reabre
+  sem `loadURL` — restauração rápida); nível profundo destrói o renderer,
+  como a suspensão atual. Quando os dois limiares estão ativos, vale o
+  menor — a sessão pode ocultar primeiro e ser destruída depois.
+- Backup (item 11): o campo `notificationsSilent` por conta e as três
+  preferências novas viajam no backup cifrado v2 e voltam na restauração;
+  o restore avisa (sem bloquear) quando o backup não trouxe cookies de
+  sessão de alguma conta — ela provavelmente pedirá novo QR Code — antes
+  no diálogo de confirmação e depois, por conta, no aviso final.
+- Modal de disclaimer/termos no primeiro uso (item 12), com aceite
+  registrado; o botão "Sair do aplicativo" encerra o processo de verdade
+  (novo IPC `app:quit`), em vez de só ocultar na bandeja.
+- Log de erros detalhado + self-healing de seletores (item 12): o health
+  check classifica o resultado com `decideSelectorHealth` (ok / degradado
+  / sem-match), registra o contador de falhas por grupo em `app:metrics`
+  (`selectorFailures`) e avisa o usuário na UI quando nenhum seletor casa
+  e não há QR ("O WhatsApp Web mudou e não foi reconhecido…"), sem mudar
+  estados de sessão e sem reintroduzir reload automático — a recuperação
+  do painel preto continua desligada.
+- Soft reload (item 28): novo IPC `accounts:soft-reload` e botão
+  "Recarregar (suave)" no cartão da conta. Tenta primeiro a repintura
+  leve (reanexar a vista + `invalidate()` + recaptura) e só recarrega a
+  página se a repintura não resolver; o reload é explícito, pedido pelo
+  usuário.
+- O script `check` passa a cobrir `src/seguranca-electron.js` e os novos
+  módulos puros `src/notification-grouping.js` e `src/hibernate-policy.js`.
+- Suíte automatizada: 3 arquivos novos de testes de integração da Fase 1
+  (agrupamento, política de hibernação, ganchos e formatos de backup).
 
-## [0.22.36] — Gravação de chamadas nativa
-
-- **Gravar chamada** (botão na barra superior + menu Gravações): gravação
-  manual do áudio da chamada do WhatsApp, sem extensão de terceiros.
-  Captura o áudio do sistema (loopback do Windows, voz da outra parte) e
-  o microfone, mixa os dois e salva em `gravacoes/` na pasta de dados do
-  Painel, com data/hora e sessão no nome do arquivo.
-- Indicador visual com tempo enquanto grava; página Gravações lista,
-  reproduz, exclui e abre a pasta. Nada é enviado para a nuvem.
-- Aviso de consentimento na primeira vez: avisar a outra parte antes de
-  gravar. O Painel nunca grava automaticamente.
-- Se o áudio do sistema não puder ser capturado na máquina, grava só o
-  microfone e avisa na tela.
-
-## [0.22.35] — Caixa única, disparo protegido, vínculo, áudio e documentos
-
-- **Caixa única** (menu novo): não lidas de todas as sessões abertas,
-  negociação e lead novo (etiqueta/campanha ou ficha vinculada) primeiro,
-  filtro por sessão/status/só não lidas; clicar abre a conversa na sessão
-  certa, sem enviar nada.
-- **Busca global** ampliada: nome, telefone, cidade, campanha, status,
-  etiqueta ou trecho da prévia, com os mesmos filtros; contato salvo só
-  mostra cidade/status quando há vínculo manual — nada é inventado.
-- **Disparo protegido** (menu novo): lote bloqueado no número principal
-  2666, no banido, no restringido, no pessoal e em número desconhecido;
-  sessão desconectada também bloqueia. Espaçamento mínimo de 60s (padrão
-  90s), lista de não contatar salva, confirmação obrigatória e fila que
-  abre uma conversa por vez preparando o texto — o envio continua manual.
-- **Vínculo conversa ↔ ficha**: contato salvo sem telefone legível pode ser
-  vinculado manualmente a uma ficha do CRM; o painel lembra depois, mostra
-  a ficha ao abrir a conversa e permite desfazer. Nenhum telefone é
-  inventado ou guardado no vínculo.
-- **Recuperação de sessão**: crash recria só a view da sessão, travamento
-  recarrega com backoff (2s→60s) e trava de tentativas, tela em branco
-  repinta antes de escalar, memória alta suspende a sessão inativa mais
-  pesada uma por vez (nunca a ativa). Estados claros: "Recuperando
-  automaticamente" e "Recuperação esgotada — ação manual".
-- **Integração CRM**: estado claro sem segredo/desligada/401 com orientação
-  curta (Vercel `PAINEL_SYNC_SECRET` + Configurações → Integração CRM +
-  testar conexão); segredo continua manual e só no processo principal.
-- **Áudio do cliente na ficha**: colar a transcrição, resumo do ponto
-  principal e salvamento no histórico do CRM, marcado como conferido ou
-  "NÃO conferida". Transcrição automática ainda não configurada (sem
-  serviço/chave): a tela diz isso e o caminho manual funciona.
-- **Documentos na ficha**: checklist PF ou empresarial/MEI/CAEPF, arquivo
-  (JPG/PNG/WebP/PDF até 10 MB) guardado localmente por ficha, estimativa
-  de legibilidade para imagem (legível/duvidosa/ilegível, sempre pendente
-  de confirmação humana) e nota no histórico do CRM. Nada é enviado ao
-  cliente automaticamente; documento não vai para log.
-- Lógica pura em `src/panel-plus.js`, testes em `tests/panel-plus.test.js`.
-
-## [0.22.34] — Aba CRM dentro do painel
-
-- Nova aba **CRM**: busca por nome/telefone, ficha resumida (telefone,
-  cidade/UF, status, campanha, origem, plano/valor, último contato, retorno,
-  próxima ação, observações e histórico — só o que o CRM devolver), status
-  editável (Em Atendimento, Em Negociação, Perfil Inválido com motivo,
-  Convertido), adicionar nota ao histórico, criar próxima ação/tarefa com
-  data e abrir a conversa pelo seletor de sessão existente (sem enviar nada).
-- Cadastro rápido de lead (nome, telefone, cidade, campanha opcional
-  SM1/OF1/LEAD1/SITE1); se o telefone já existir, avisa e abre a ficha
-  existente, sem duplicar.
-- Conversa aberta ou mensagem nova com telefone legível (contato não salvo)
-  casa automaticamente com a ficha e mostra na aba CRM; contato salvo mostra
-  "sem telefone legível — busque manualmente", sem inventar número.
-- Usa o mesmo segredo de Configurações → Integração CRM (POST
-  `/api/painel-crm` na mesma origem, header `x-painel-secret`, só no main);
-  sem segredo ou com a integração desligada, a aba pede a configuração e
-  nada é chamado (fail-closed). Lógica pura em `src/crm-panel.js`, com
-  testes em `tests/crm-panel.test.js`.
-
-## [0.22.33] — Busca global de conversas + respostas rápidas
-
-- Busca global (menu ou Ctrl+Shift+F, também dentro do WhatsApp): procura
-  por nome, telefone, etiqueta ou trecho da última mensagem nos chats
-  carregados de todas as sessões abertas de uma vez; clicar abre a
-  conversa na sessão certa. Sessão não aberta/suspensa é listada como
-  não buscada — a lista do WhatsApp Web é virtualizada, então conversa
-  fora da tela pode não estar carregada.
-- Respostas rápidas (botão na barra superior ou Ctrl+Shift+R, também
-  dentro do WhatsApp; depois 1–4): templates do CRM por etapa — triagem
-  cidade/idades, proposta Smart Up total+parcial com placeholders (sem
-  valor inventado), objeção de preço e fechamento total/parcial. Inserir
-  preenche o campo da conversa aberta da sessão escolhida, sem enviar.
-
-## [0.22.32] — Painel conectado ao CRM (seletor com status + eventos)
-
-- Seletor "Por qual WhatsApp falar?" com status por cor (verde conectado,
-  amarelo QR/conectando, vermelho restrito/desconectado); sessão não
-  conectada desabilitada com aviso. `&prefer=<numero>` no deep link destaca/
-  ordena a sessão preferida, o último usado fica destacado e, com só uma
-  sessão conectada, a conversa abre direto sem seletor.
-- Integração CRM em Configurações (desligável): URL padrão do CRM, segredo
-  só cifrado via safeStorage (header `x-painel-secret`), testar conexão,
-  fila offline com retry e dedupe/throttle.
-- Observer somente leitura da lista de conversas (poll de health existente)
-  envia `message_new`, `label_status`, `history` e `followup_due` (2h30 em
-  Negociação, uma vez, só com direção legível). Telefone/etiqueta ilegíveis
-  no DOM não geram evento — nada é inventado (ver `docs/integracao-crm.md`).
-- Notificação de mensagem nova por sessão respeita o modo silencioso do
-  perfil também no sistema operacional, com limite de rajada.
-- Tela preta: proteção contra reload automático sem mudança.
-
-## [0.22.30] — seletor de sessão ao abrir conversa (CRM → painel)
-
-- Novo deep link `painel-multisessao://conversa?phone=...&text=...&nome=...`:
-  o CRM abre o painel já com número e mensagem do lead e o painel mostra
-  **"Por qual WhatsApp falar?"** com todas as sessões/perfis. Ao escolher, a
-  conversa abre direto no WhatsApp Web daquela sessão, com a mensagem
-  preparada e sem enviar nada automaticamente.
-- Botão WhatsApp de um lead dentro do painel também passa pelo seletor de
-  sessão (antes abria direto na sessão selecionada/primeira).
-- Links de conversa `wa.me` e `api.whatsapp.com/send` clicados dentro do
-  painel (sessão, extensão ou link rápido) não saem mais para o navegador/
-  "Abrir app": viram o mesmo seletor de sessão. Convite de grupo
-  (`chat.whatsapp.com`) continua externo.
-- Auditoria: sem issues/PRs abertos no GitHub; tela preta segue com a
-  proteção contra reload automático (sem mudança nesta versão).
-
-## [0.22.29] — modo silencioso por perfil
-
-- Adiciona configuração local de modo silencioso por perfil na Inbox unificada.
-- Mantém mensagens, agrupamento, busca e automações funcionando normalmente;
-  apenas o aviso visual de novas mensagens é suprimido para perfis escolhidos.
-- A preferência é armazenada no navegador local do painel e pode ser alterada a
-  qualquer momento.
-
-## [0.22.28] — segurança e observabilidade da Fase 1
-
-- Adiciona aviso legal obrigatório no primeiro uso, com aceite salvo somente
-  neste computador.
-- Registra localmente erros de sessão no laboratório de diagnóstico, sem enviar
-  conteúdo de conversas, cookies ou credenciais.
-- Agrupa notificações de novas mensagens por perfil e exibe a quantidade
-  acumulada para reduzir ruído operacional.
-- Adiciona exportação CSV das notificações ativas para relatórios locais.
-- Mantém o backup cifrado, a suspensão de sessões, o hardening do Electron e
-  todos os testes existentes.
-
-## [0.22.27] — proxies por sessão e atalhos globais
-
-- Adiciona configuração de proxy independente por perfil, aceitando somente
-  `http`, `https`, `socks4` e `socks5`, sem credenciais embutidas. A configuração
-  é aplicada à partição persistente da sessão antes do carregamento do WhatsApp.
-- Preserva o proxy sanitizado no backup cifrado sem exportar usuário ou senha.
-- Adiciona atalhos globais `Ctrl/Cmd+1` a `Ctrl/Cmd+8` para alternar perfis e
-  `Ctrl/Cmd+K` para abrir a busca global, mesmo quando o painel não está focado.
-- Mantém o hardening existente: `contextIsolation`, `sandbox`,
-  `nodeIntegration: false`, navegação restrita e CSP sem scripts inline.
+Fica para as próximas fases (ver `docs/roadmap-auditoria.md`): testes E2E
+(Playwright), telemetria de erros opt-in e i18n; exportação de histórico
+(CSV/PDF); proxy por sessão, rotação e throttling; busca global dentro das
+conversas do WhatsApp; PiP, leitor de QR integrado e onboarding guiado;
+modo daltônico e lembretes de pausa; temas customizáveis; sandbox de
+snippets e OCR nativo; Flow Builder (depende de decisão do Leonardo);
+Stream Deck, Jump List e mini-modo bandeja; auto-mute e roteamento de
+áudio; Companion App; gravador de tela para reportar bug; builds
+macOS/Linux, canais beta/stable e modo Portable. A tela preta continua
+aberta como bug à parte (stash `stash@{0}` preservado, não tocado).
 
 ## [0.22.26] — proteção permanente contra reload ao colar links
 
